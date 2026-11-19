@@ -106,8 +106,12 @@
           <div v-if="(row as any).class_name" class="test-meta">
             <span class="meta-info">{{ (row as any).class_name }}</span>
           </div>
-          <div v-if="(row as any).error_message" class="error-preview">
-            {{ truncateText((row as any).error_message || '', 100) }}
+          <div
+            v-if="getCaseReason(row as TestCase)"
+            class="reason-preview"
+            :data-test-status="normalizeResultStatus((row as TestCase).status)"
+          >
+            {{ truncateText(getCaseReason(row as TestCase), 100) }}
           </div>
         </div>
       </template>
@@ -141,6 +145,7 @@
       :status="selectedTest?.status || 'passed'"
       :duration="selectedTest?.time"
       :error-message="selectedTest?.error_message"
+      :skipped-message="selectedTest?.skipped_message"
       :error-type="selectedTest?.error_type"
       :stack-trace="selectedTest?.stack_trace"
       :class-name="selectedTest?.class_name"
@@ -155,7 +160,7 @@
 import { ref, computed, onMounted, onUnmounted, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useTestDataStore } from '../stores/testData'
-import { apiClient, type Pagination, type TestCaseFilters } from '../api/client'
+import { apiClient, type Pagination, type TestCase, type TestCaseFilters } from '../api/client'
 import { formatDate, formatDuration, getStatusIcon, truncateText } from '../utils/formatters'
 import { normalizeResultStatus } from '../utils/statusColors'
 import Button from '../components/shared/Button.vue'
@@ -199,6 +204,11 @@ const columns = [
 
 const getTestCaseRowLabel = (row: Record<string, unknown>) =>
   `Open test case ${String(row.name || 'Unnamed Test')}`
+
+const getCaseReason = (test: TestCase): string =>
+  test.status === 'skipped'
+    ? test.skipped_message || test.error_message || ''
+    : test.error_message || ''
 
 const hasActiveFilters = computed(() => {
   return !!(
@@ -483,14 +493,14 @@ h1 {
   color: var(--info-color);
 }
 
-.error-preview {
+.reason-preview {
   margin-top: 0.5rem;
   padding: 0.5rem;
-  background: var(--error-bg);
-  border-left: 3px solid #ef4444;
+  background: var(--test-status-bg);
+  border-left: 3px solid var(--test-status-color);
   border-radius: 0.25rem;
   font-size: 0.75rem;
-  color: var(--error-color);
+  color: var(--test-status-color);
   font-family: monospace;
 }
 

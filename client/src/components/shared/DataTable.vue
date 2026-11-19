@@ -54,7 +54,13 @@
             @keydown.enter="rowClickable ? $emit('row-click', row) : null"
             @keydown.space.prevent="rowClickable ? $emit('row-click', row) : null"
           >
-            <td v-for="column in columns" :key="column.key">
+            <td
+              v-for="column in columns"
+              :key="column.key"
+              :class="{ 'non-clickable': column.rowClickable === false }"
+              @click="column.rowClickable === false && $event.stopPropagation()"
+              @keydown="column.rowClickable === false && $event.stopPropagation()"
+            >
               <slot :name="`cell-${column.key}`" :row="row" :value="getCellValue(row, column.key)">
                 {{ getCellValue(row, column.key) }}
               </slot>
@@ -109,6 +115,7 @@ interface Column {
   key: string
   label: string
   sortable?: boolean
+  rowClickable?: boolean
 }
 
 interface Props {
@@ -341,6 +348,10 @@ td {
   padding: 1rem;
   color: var(--text-primary);
   font-size: 0.875rem;
+}
+
+td.non-clickable {
+  cursor: default;
 }
 
 .loading-cell,

@@ -140,6 +140,38 @@ describe('TestDetailsModal', () => {
     expect(wrapper.text()).toContain('Expected 5 but was 3')
   })
 
+  it('shows a skipped reason as skipped rather than failure information', async () => {
+    vi.mocked(apiClient.getTestCase).mockResolvedValue({
+      id: 'test-123',
+      status: 'skipped',
+      skipped_message: 'Not supported on this platform',
+    } as never)
+    const wrapper = mount(TestDetailsModal, {
+      props: { ...defaultProps, status: 'skipped' },
+    })
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('Skip Details')
+    expect(wrapper.text()).toContain('Skip Reason')
+    expect(wrapper.text()).toContain('Not supported on this platform')
+    expect(wrapper.find('.result-message-box').attributes('data-test-status')).toBe('skipped')
+    expect(wrapper.text()).not.toContain('Error Information')
+  })
+
+  it('shows an Allure skip message without error styling', async () => {
+    const wrapper = mount(TestDetailsModal, {
+      props: {
+        ...defaultProps,
+        status: 'skipped',
+        errorMessage: 'Disabled by configuration',
+      },
+    })
+    await flushPromises()
+
+    expect(wrapper.find('.result-message-box').text()).toContain('Disabled by configuration')
+    expect(wrapper.find('.result-message-box').attributes('data-test-status')).toBe('skipped')
+  })
+
   it('displays "No failure details" for passed tests', async () => {
     const wrapper = mount(TestDetailsModal, {
       props: defaultProps,

@@ -210,7 +210,7 @@ const sortOrder = ref<NonNullable<RunFilters['sort_order']>>('desc')
 let filterTimer: ReturnType<typeof setTimeout> | undefined
 
 const columns = [
-  { key: 'select', label: '', sortable: false },
+  { key: 'select', label: '', sortable: false, rowClickable: false },
   { key: 'name', label: 'Run Name', sortable: true },
   { key: 'timestamp', label: 'Date', sortable: true },
   { key: 'total_tests', label: 'Total Tests', sortable: true },

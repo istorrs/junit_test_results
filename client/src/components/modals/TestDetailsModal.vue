@@ -107,26 +107,39 @@
             <AllureDetails v-if="testCaseDetails" :test="testCaseDetails" />
           </div>
 
-          <!-- Failure Details Tab -->
+          <!-- Result Details Tab -->
           <div v-show="activeTab === 'failure'" class="tab-panel">
-            <div v-if="errorMessage || errorType || stackTrace" class="failure-details">
+            <div
+              v-if="displayMessage || (!isSkipped && (errorType || stackTrace))"
+              class="failure-details"
+            >
               <div class="error-header">
-                <h3>Error Information</h3>
-                <span v-if="errorType" class="error-type-badge">{{ errorType }}</span>
+                <h3>{{ isSkipped ? 'Skip Information' : 'Error Information' }}</h3>
+                <span v-if="!isSkipped && errorType" class="error-type-badge">{{ errorType }}</span>
               </div>
 
-              <div v-if="errorMessage" class="error-message-box">
-                <h4>Error Message</h4>
-                <pre>{{ errorMessage }}</pre>
+              <div
+                v-if="displayMessage"
+                class="result-message-box"
+                :data-test-status="normalizeResultStatus(status)"
+              >
+                <h4>{{ isSkipped ? 'Skip Reason' : 'Error Message' }}</h4>
+                <pre>{{ displayMessage }}</pre>
               </div>
 
-              <div v-if="stackTrace" class="stack-trace-section">
+              <div v-if="!isSkipped && stackTrace" class="stack-trace-section">
                 <h4>Stack Trace</h4>
                 <ErrorStackTrace :stack-trace="stackTrace" :collapsible="true" />
               </div>
             </div>
             <div v-else class="empty-state">
-              <p>No failure details available - test passed or no error data recorded</p>
+              <p>
+                {{
+                  isSkipped
+                    ? 'No skip reason recorded'
+                    : 'No failure details available - test passed or no error data recorded'
+                }}
+              </p>
             </div>
           </div>
 
@@ -295,6 +308,7 @@ interface Props {
   status: string
   duration?: number
   errorMessage?: string
+  skippedMessage?: string
   errorType?: string
   stackTrace?: string
   className?: string
@@ -330,7 +344,10 @@ const tabs = computed(() => {
     baseTabs.push({ id: 'allure', label: 'Steps & Attachments' })
   }
 
-  baseTabs.push({ id: 'failure', label: 'Failure Details' }, { id: 'history', label: 'History' })
+  baseTabs.push(
+    { id: 'failure', label: isSkipped.value ? 'Skip Details' : 'Failure Details' },
+    { id: 'history', label: 'History' }
+  )
 
   // Add System Output tab if data exists
   if (systemOut) {
@@ -357,6 +374,17 @@ const tabs = computed(() => {
 const statusClass = computed(() => {
   return `status-${normalizeResultStatus(props.status || 'unknown')}`
 })
+
+const isSkipped = computed(() => normalizeResultStatus(props.status) === 'skipped')
+const displayMessage = computed(() =>
+  isSkipped.value
+    ? testCaseDetails.value?.skipped_message ||
+      props.skippedMessage ||
+      props.errorMessage ||
+      testCaseDetails.value?.error_message ||
+      ''
+    : props.errorMessage || testCaseDetails.value?.error_message || ''
+)
 
 // Convert ANSI codes to HTML for colored output
 const systemOutHtml = computed(() => {
@@ -805,21 +833,21 @@ const fallbackCopyToClipboard = (text: string, label: string) => {
   font-family: monospace;
 }
 
-.error-message-box {
+.result-message-box {
   padding: 1rem;
-  background: var(--bg-secondary);
-  border-left: 4px solid var(--error-color);
+  background: var(--test-status-bg);
+  border-left: 4px solid var(--test-status-color);
   border-radius: 0.25rem;
 }
 
-.error-message-box h4 {
+.result-message-box h4 {
   font-size: 0.875rem;
   font-weight: 600;
   color: var(--text-secondary);
   margin-bottom: 0.75rem;
 }
 
-.error-message-box pre {
+.result-message-box pre {
   font-family: monospace;
   font-size: 0.875rem;
   color: var(--text-primary);
