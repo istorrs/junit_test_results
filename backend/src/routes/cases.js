@@ -7,6 +7,7 @@ const { MAX_QUERY_LIMIT, DEFAULT_QUERY_LIMIT } = require('../config/constants');
 const { buildCaseSearch, getCaseSort } = require('../services/caseQuery');
 const { buildLegacyResult } = require('../services/testExecution');
 const { apiRateLimiter } = require('../middleware/rateLimiter');
+const { caseOutcomes, parseOutcomes } = require('../services/outcomeQuery');
 
 // GET /api/v1/cases/suites - Get suite names independently of result pagination
 router.get('/suites', apiRateLimiter, async (req, res, next) => {
@@ -90,7 +91,6 @@ router.get('/', apiRateLimiter, async (req, res, next) => {
             return res.status(400).json({ success: false, error: error.message });
         }
 
-        console.log('[Cases API] Query params:', { page, limit, skip, run_id: req.query.run_id });
 
         const matchQuery = {};
 
@@ -107,7 +107,16 @@ router.get('/', apiRateLimiter, async (req, res, next) => {
         if (req.query.name) {
             matchQuery.name = { $eq: req.query.name };
         }
-        if (req.query.status) {
+        if (req.query.outcomes !== undefined) {
+            const outcomes = parseOutcomes(req.query.outcomes, caseOutcomes);
+            if (!outcomes) {
+                return res.status(400).json({
+                    success: false,
+                    error: 'outcomes must contain passed, failed, skipped, error or unknown'
+                });
+            }
+            matchQuery.status = { $in: outcomes };
+        } else if (req.query.status) {
             matchQuery.status = { $eq: req.query.status };
         }
         if (req.query.is_flaky) {
@@ -198,7 +207,38 @@ router.get('/', apiRateLimiter, async (req, res, next) => {
                     run_name: '$run.name',
                     run_source: '$run.source',
                     run_ci_metadata: '$run.ci_metadata',
-                    run_properties: '$run.properties'
+                    run_properties: '$run.properties',
+                    firmware_tags: {
+                        $setUnion: [{
+                            $map: {
+                                input: {
+                                    $filter: {
+                                        input: { $ifNull: ['$labels', []] },
+                                        as: 'label',
+                                        cond: {
+                                            $and: [
+                                                { $eq: ['$$label.name', 'tag'] },
+                                                {
+                                                    $regexMatch: {
+                                                        input: {
+                                                            $cond: [
+                                                                { $eq: [{ $type: '$$label.value' }, 'string'] },
+                                                                '$$label.value',
+                                                                ''
+                                                            ]
+                                                        },
+                                                        regex: '^firmware:.+'
+                                                    }
+                                                }
+                                            ]
+                                        }
+                                    }
+                                },
+                                as: 'label',
+                                in: '$$label.value'
+                            }
+                        }, []]
+                    }
                 }
             }
         ];
@@ -236,7 +276,6 @@ router.get('/', apiRateLimiter, async (req, res, next) => {
             TestCase.aggregate(pipeline)
         ]);
 
-        console.log('[Cases API] Found cases:', cases.length);
 
         // Transform _id to id for each case
         const transformedCases = cases.map(testCase => ({
@@ -258,7 +297,6 @@ router.get('/', apiRateLimiter, async (req, res, next) => {
             }
         });
     } catch (error) {
-        console.error('[Cases API] Error:', error);
         next(error);
     }
 });
@@ -266,7 +304,6 @@ router.get('/', apiRateLimiter, async (req, res, next) => {
 // GET /api/v1/cases/:id - Get specific test case with result
 router.get('/:id', async (req, res, next) => {
     try {
-        console.log('[Cases API] GET /:id - Request ID:', req.params.id);
 
         // Join suite and run metadata; execution data lives entirely on TestCase.
         const pipeline = [
@@ -319,21 +356,6 @@ router.get('/:id', async (req, res, next) => {
         ];
 
         const cases = await TestCase.aggregate(pipeline);
-
-        console.log('[Cases API] GET /:id - Found cases:', cases.length);
-        if (cases.length > 0) {
-            console.log('[Cases API] GET /:id - Requested ID:', req.params.id);
-            console.log('[Cases API] GET /:id - Returned case ID:', cases[0]._id.toString());
-            console.log('[Cases API] GET /:id - Test case name:', cases[0].name);
-            console.log('[Cases API] GET /:id - Test case class:', cases[0].class_name);
-            console.log('[Cases API] GET /:id - Suite ID:', cases[0].suite_id?.toString());
-            console.log('[Cases API] GET /:id - Run ID:', cases[0].run_id?.toString());
-            console.log('[Cases API] GET /:id - Run name:', cases[0].run_name);
-            console.log(
-                '[Cases API] GET /:id - Suite properties:',
-                cases[0].suite_properties ? JSON.stringify(cases[0].suite_properties, null, 2) : 'null'
-            );
-        }
 
         if (!cases || cases.length === 0) {
             return res.status(404).json({

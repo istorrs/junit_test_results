@@ -17,7 +17,7 @@ const fileUploadSchema = new mongoose.Schema({
     },
     status: {
         type: String,
-        enum: ['processing', 'completed', 'failed'],
+        enum: ['processing', 'completed', 'failed', 'cleanup_pending'],
         default: 'processing'
     },
     run_id: {

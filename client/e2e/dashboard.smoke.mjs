@@ -4,6 +4,7 @@ import { once } from 'node:events'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { spawn } from 'node:child_process'
+import { URL } from 'node:url'
 
 const baseUrl = process.env.E2E_BASE_URL || 'http://127.0.0.1:8080'
 const allureRunId = process.env.E2E_ALLURE_RUN_ID
@@ -207,6 +208,12 @@ try {
   await command('Runtime.enable')
   await command('Network.enable')
   await command('Page.enable')
+  await command('Emulation.setDeviceMetricsOverride', {
+    width: 1440,
+    height: 900,
+    deviceScaleFactor: 1,
+    mobile: false,
+  })
 
   await waitFor(
     "document.querySelector('th[aria-sort=\"descending\"]')?.textContent.includes('Date')",
@@ -423,18 +430,28 @@ try {
     }
 
     await evaluate(`(() => {
-      const select = document.querySelector('#cases-status')
-      select.value = 'failed'
-      select.dispatchEvent(new Event('change', { bubbles: true }))
+      document.querySelector('.outcome-trigger').click()
     })()`)
+    await waitFor(
+      "document.querySelector('.outcome-trigger')?.getAttribute('aria-expanded') === 'true'",
+      'outcomes selector'
+    )
+    await evaluate(`[...document.querySelectorAll('.outcome-panel label')]
+      .find((label) => label.textContent.trim() === 'Failed').querySelector('input').click()`)
     await waitFor(
       "document.querySelectorAll('tbody .status-badge').length > 0 && [...document.querySelectorAll('tbody .status-badge')].every((badge) => badge.textContent.includes('failed')) && !document.querySelector('.loading-cell')",
       'failed status filter'
     )
     await evaluate(`(() => {
-      const status = document.querySelector('#cases-status')
-      status.value = ''
-      status.dispatchEvent(new Event('change', { bubbles: true }))
+      const buttons = [...document.querySelectorAll('.outcome-panel button')]
+      buttons.find((button) => button.textContent.trim() === 'Clear outcomes').click()
+      buttons.find((button) => button.textContent.trim() === 'Done').click()
+    })()`)
+    await waitFor(
+      "!new URLSearchParams(location.search).has('outcomes') && document.querySelector('.outcome-trigger')?.textContent.includes('Any outcome')",
+      'cleared outcomes selector'
+    )
+    await evaluate(`(() => {
       const tag = document.querySelector('#cases-tag')
       tag.value = 'video'
       tag.dispatchEvent(new Event('change', { bubbles: true }))
@@ -448,7 +465,7 @@ try {
       !requests.some(
         (url) =>
           url.includes('/api/v1/cases?') &&
-          url.includes('status=failed') &&
+          new URL(url).searchParams.get('outcomes') === 'failed' &&
           url.includes(`run_id=${allureRunId}`)
       ) ||
       !requests.some(

@@ -1,11 +1,18 @@
 <template>
-  <div class="test-cases">
+  <div class="test-cases list-page">
     <div class="page-header">
       <h1>Test Cases</h1>
       <div class="header-actions">
-        <Button :loading="store.loading" variant="secondary" @click="loadData()"> Refresh </Button>
+        <Button :loading="casesLoading" variant="secondary" @click="loadData()"> Refresh </Button>
         <Button @click="$router.push('/runs')"> View Test Runs </Button>
       </div>
+    </div>
+
+    <div v-if="activeRunId" class="run-context" role="status">
+      <span class="run-reference"
+        >Viewing test run <code>{{ activeRunId }}</code></span
+      >
+      <Button variant="secondary" size="sm" @click="clearRunFilter">Show all test cases</Button>
     </div>
 
     <div v-if="loadError" class="load-error" role="alert">
@@ -16,9 +23,11 @@
     <DataTable
       :columns="columns"
       :data="store.cases"
-      :loading="store.loading"
+      :loading="casesLoading"
       :paginate="false"
       :manual-sort="true"
+      scroll-rows
+      :filters-active="hasActiveFilters"
       :sort-key="sortBy"
       :sort-order="sortOrder"
       :row-clickable="true"
@@ -38,16 +47,9 @@
             />
           </div>
 
-          <div class="filter-group">
-            <label for="cases-status">Status</label>
-            <select id="cases-status" v-model="selectedStatus" class="filter-select">
-              <option value="">Any status</option>
-              <option value="passed">✓ Passed</option>
-              <option value="failed">✗ Failed</option>
-              <option value="error">⚠ Error</option>
-              <option value="skipped">⊘ Skipped</option>
-              <option value="unknown">? Unknown</option>
-            </select>
+          <div class="filter-group outcome-filter-group">
+            <span class="filter-label">Outcomes</span>
+            <OutcomeFilter v-model="outcomeSelection" :options="outcomeOptions" />
           </div>
 
           <div class="filter-group">
@@ -103,8 +105,16 @@
       <template #cell-name="{ row }">
         <div class="test-name">
           <strong>{{ (row as any).name }}</strong>
-          <div v-if="(row as any).class_name" class="test-meta">
-            <span class="meta-info">{{ (row as any).class_name }}</span>
+          <div
+            v-if="(row as TestCase).class_name || (row as TestCase).firmware_tags?.length"
+            class="test-meta"
+          >
+            <span v-if="(row as TestCase).class_name" class="meta-info">{{
+              (row as TestCase).class_name
+            }}</span>
+            <span v-for="tag in (row as TestCase).firmware_tags" :key="tag" class="meta-info">{{
+              tag
+            }}</span>
           </div>
           <div
             v-if="getCaseReason(row as TestCase)"
@@ -166,15 +176,20 @@ import { normalizeResultStatus } from '../utils/statusColors'
 import Button from '../components/shared/Button.vue'
 import DataTable from '../components/shared/DataTable.vue'
 import SearchInput from '../components/shared/SearchInput.vue'
+import OutcomeFilter from '../components/shared/OutcomeFilter.vue'
+import { useOutcomeFilter } from '../composables/useOutcomeFilter'
 import PaginationControls from '../components/shared/PaginationControls.vue'
 import TestDetailsModal from '../components/modals/TestDetailsModal.vue'
 
 const route = useRoute()
 const router = useRouter()
 const store = useTestDataStore()
+const activeRunId = computed(() =>
+  typeof route.query.run_id === 'string' ? route.query.run_id : ''
+)
 
 const searchQuery = ref(typeof route.query.search === 'string' ? route.query.search : '')
-const selectedStatus = ref('')
+const { selection: outcomeSelection, options: outcomeOptions, outcomes } = useOutcomeFilter(false)
 const selectedSuite = ref('')
 const selectedTag = ref('')
 const flakyOnly = ref(route.query.flaky === 'true')
@@ -184,6 +199,8 @@ const tags = ref<string[]>([])
 const tagsLoading = ref(false)
 const pagination = ref<Pagination>({ page: 1, limit: 50, total: 0, pages: 1 })
 const loadError = ref('')
+const casesLoading = ref(true)
+let caseRequest: AbortController | undefined
 let filterTimer: ReturnType<typeof setTimeout> | undefined
 let suitesRequestId = 0
 let tagsRequestId = 0
@@ -213,7 +230,7 @@ const getCaseReason = (test: TestCase): string =>
 const hasActiveFilters = computed(() => {
   return !!(
     searchQuery.value ||
-    selectedStatus.value ||
+    outcomes.value ||
     selectedSuite.value ||
     selectedTag.value ||
     flakyOnly.value
@@ -222,15 +239,19 @@ const hasActiveFilters = computed(() => {
 
 const clearFilters = () => {
   searchQuery.value = ''
-  selectedStatus.value = ''
   selectedSuite.value = ''
   selectedTag.value = ''
   flakyOnly.value = false
-  if (route.query.search || route.query.flaky) {
-    router.replace({
-      query: { ...route.query, search: undefined, flaky: undefined },
-    })
-  }
+  void router.replace({
+    query: {
+      ...route.query,
+      search: undefined,
+      flaky: undefined,
+      outcomes: undefined,
+      outcome_match: undefined,
+    },
+    hash: route.hash,
+  })
 }
 
 const loadTags = async () => {
@@ -268,6 +289,11 @@ const loadSuites = async () => {
 }
 
 const loadData = async (page = pagination.value.page) => {
+  clearTimeout(filterTimer)
+  caseRequest?.abort()
+  const request = new AbortController()
+  caseRequest = request
+  casesLoading.value = true
   loadError.value = ''
   try {
     const filters: TestCaseFilters = {
@@ -279,7 +305,7 @@ const loadData = async (page = pagination.value.page) => {
 
     if (typeof route.query.run_id === 'string') filters.run_id = route.query.run_id
     if (searchQuery.value.trim()) filters.search = searchQuery.value.trim()
-    if (selectedStatus.value) filters.status = selectedStatus.value
+    if (outcomes.value) filters.outcomes = outcomes.value
     if (selectedSuite.value) filters.class_name = selectedSuite.value
     if (selectedTag.value) filters.tag = selectedTag.value
     if (flakyOnly.value) filters.is_flaky = true
@@ -288,11 +314,14 @@ const loadData = async (page = pagination.value.page) => {
       filters.job_name = store.globalProjectFilter
     }
 
-    const response = await store.fetchCases(filters)
-    pagination.value = response.pagination
+    const response = await store.fetchCases(filters, request.signal)
+    if (!request.signal.aborted) pagination.value = response.pagination
   } catch (error) {
+    if (request.signal.aborted) return
     loadError.value = error instanceof Error ? error.message : 'Failed to load test cases'
     console.error('Failed to load test cases:', error)
+  } finally {
+    if (caseRequest === request) casesLoading.value = false
   }
 }
 
@@ -309,11 +338,6 @@ const handleSortChange = (sort: { key: string; order: 'asc' | 'desc' }) => {
   loadData(1)
 }
 
-watch([searchQuery, selectedStatus, selectedSuite, selectedTag, flakyOnly], () => {
-  clearTimeout(filterTimer)
-  filterTimer = setTimeout(() => loadData(1), 300)
-})
-
 // Watch for global project filter changes and reload data
 watch(
   () => store.globalProjectFilter,
@@ -327,16 +351,6 @@ watch(
 )
 
 const handleRowClick = (row: any) => {
-  console.log('[TestCases] Row clicked:', {
-    id: row.id,
-    name: row.name,
-    class_name: row.class_name,
-    suite_id: row.suite_id,
-    run_id: row.run_id,
-    run_name: row.run_name,
-    has_suite_properties: !!row.suite_properties,
-    suite_properties_keys: row.suite_properties ? Object.keys(row.suite_properties) : null,
-  })
   selectedTest.value = row
   modalOpen.value = true
 }
@@ -345,13 +359,51 @@ const closeModal = () => {
   modalOpen.value = false
 }
 
+const clearRunFilter = () => {
+  router.push({ query: { ...route.query, run_id: undefined } })
+}
+
+watch(
+  [activeRunId, () => route.query.search, () => route.query.flaky],
+  ([runId, search, flaky], [previousRunId, previousSearch, previousFlaky]) => {
+    const runChanged = runId !== previousRunId
+    if (runChanged || search !== previousSearch) {
+      searchQuery.value = typeof search === 'string' ? search : ''
+    }
+    if (runChanged || flaky !== previousFlaky) flakyOnly.value = flaky === 'true'
+    if (!runChanged) return
+    modalOpen.value = false
+    selectedSuite.value = ''
+    selectedTag.value = ''
+    pagination.value.page = 1
+    loadSuites()
+    loadTags()
+  }
+)
+
+const invalidateCaseRequest = () => {
+  caseRequest?.abort()
+  caseRequest = undefined
+  casesLoading.value = true
+}
+
+watch(activeRunId, invalidateCaseRequest, { flush: 'sync' })
+watch([activeRunId, searchQuery, outcomes, selectedSuite, selectedTag, flakyOnly], () => {
+  invalidateCaseRequest()
+  clearTimeout(filterTimer)
+  filterTimer = setTimeout(() => loadData(1), 300)
+})
+
 onMounted(() => {
   loadSuites()
   loadTags()
   loadData(1)
 })
 
-onUnmounted(() => clearTimeout(filterTimer))
+onUnmounted(() => {
+  clearTimeout(filterTimer)
+  caseRequest?.abort()
+})
 </script>
 
 <style scoped>
@@ -366,6 +418,24 @@ onUnmounted(() => clearTimeout(filterTimer))
   justify-content: space-between;
   align-items: center;
   margin-bottom: 2rem;
+}
+
+.run-context {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+  margin: 0 0 1rem;
+  padding: 0.75rem 1rem;
+  border: 1px solid var(--border-color);
+  border-radius: 0.5rem;
+  background: var(--bg-secondary);
+  color: var(--text-primary);
+}
+
+.run-context code {
+  overflow-wrap: anywhere;
+  font-size: 0.875rem;
 }
 
 h1 {
@@ -419,7 +489,8 @@ h1 {
   font-weight: 500;
 }
 
-.filter-group label {
+.filter-group label,
+.filter-label {
   font-size: 0.875rem;
   font-weight: 500;
   color: var(--text-primary);
@@ -450,20 +521,62 @@ h1 {
   text-transform: capitalize;
 }
 
-@media (max-width: 600px) {
+@media (max-width: 768px), (max-height: 650px) {
   .test-cases {
-    padding: 1.25rem;
+    padding: 0.5rem;
   }
 
   .page-header {
     align-items: flex-start;
     flex-direction: column;
-    gap: 1rem;
+    gap: 0.25rem;
+    margin-bottom: 0.5rem;
+  }
+
+  h1 {
+    font-size: 1.375rem;
   }
 
   .header-actions {
     width: 100%;
+    gap: 0.375rem;
     flex-wrap: wrap;
+  }
+
+  .run-context {
+    gap: 0.375rem;
+    margin-bottom: 0.5rem;
+    padding: 0.375rem 0.5rem;
+    font-size: 0.875rem;
+  }
+
+  .run-reference {
+    min-width: 0;
+    flex: 1 1 7rem;
+  }
+
+  .run-context code {
+    display: block;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .filters-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0.5rem;
+  }
+
+  .filter-group {
+    min-width: 0;
+  }
+
+  .outcome-filter-group {
+    grid-column: 1 / -1;
+  }
+
+  .filter-group:first-child {
+    grid-column: 1 / -1;
   }
 }
 
@@ -517,5 +630,27 @@ h1 {
 
 .run-date.unavailable {
   font-style: italic;
+}
+
+@media (min-width: 650px) and (max-height: 650px) {
+  .page-header {
+    align-items: center;
+    flex-direction: row;
+    gap: 0.75rem;
+  }
+
+  .header-actions {
+    width: auto;
+    justify-content: flex-end;
+  }
+
+  .run-context {
+    margin-bottom: 0.25rem;
+    padding-block: 0.25rem;
+  }
+
+  .run-context code {
+    display: inline;
+  }
 }
 </style>

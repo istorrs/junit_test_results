@@ -4,6 +4,7 @@ module.exports = {
         script: './src/server.js',
         instances: 2,  // Use 2 CPU cores, or 'max' for all cores
         exec_mode: 'cluster',
+        kill_timeout: 35000,
         env: {
             NODE_ENV: 'production'
         },

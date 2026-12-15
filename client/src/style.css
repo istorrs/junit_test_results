@@ -209,22 +209,30 @@ a:hover {
 
 /* Scrollbar styling for dark mode */
 :root[data-theme='dark'] {
-  scrollbar-color: var(--bg-tertiary) var(--bg-primary);
+  --scrollbar-track: #161b22;
+  --scrollbar-thumb: #8b949e;
+  --scrollbar-thumb-hover: #b1bac4;
+  scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
 }
 
-:root[data-theme='dark'] ::-webkit-scrollbar {
-  width: 12px;
-}
+@supports not (scrollbar-color: auto) {
+  :root[data-theme='dark'] ::-webkit-scrollbar {
+    width: 12px;
+    height: 12px;
+  }
 
-:root[data-theme='dark'] ::-webkit-scrollbar-track {
-  background: var(--bg-primary);
-}
+  :root[data-theme='dark'] ::-webkit-scrollbar-track,
+  :root[data-theme='dark'] ::-webkit-scrollbar-corner {
+    background: var(--scrollbar-track);
+  }
 
-:root[data-theme='dark'] ::-webkit-scrollbar-thumb {
-  background: var(--bg-tertiary);
-  border-radius: 6px;
-}
+  :root[data-theme='dark'] ::-webkit-scrollbar-thumb {
+    background: var(--scrollbar-thumb);
+    border: 2px solid var(--scrollbar-track);
+    border-radius: 6px;
+  }
 
-:root[data-theme='dark'] ::-webkit-scrollbar-thumb:hover {
-  background: var(--border-light);
+  :root[data-theme='dark'] ::-webkit-scrollbar-thumb:hover {
+    background: var(--scrollbar-thumb-hover);
+  }
 }

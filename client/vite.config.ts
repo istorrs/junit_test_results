@@ -58,9 +58,26 @@ export default defineConfig({
         ],
       },
       workbox: {
-        // API navigations (for example, opening an attachment) must reach the
-        // backend instead of falling back to the SPA shell.
-        navigateFallbackDenylist: [/^\/api\//, /^\/health$/],
+        // Register fetch listeners synchronously when the worker starts.
+        inlineWorkboxRuntime: true,
+        // Use the latest app shell online and keep the precached shell for offline use.
+        navigateFallback: null,
+        directoryIndex: null,
+        runtimeCaching: [
+          {
+            urlPattern: ({ url, request, sameOrigin }) =>
+              sameOrigin &&
+              request.mode === 'navigate' &&
+              !url.pathname.startsWith('/api/') &&
+              url.pathname !== '/health' &&
+              url.pathname !== '/ready',
+            handler: 'NetworkOnly',
+            options: {
+              fetchOptions: { cache: 'no-cache' },
+              precacheFallback: { fallbackURL: '/index.html' },
+            },
+          },
+        ],
         cleanupOutdatedCaches: true,
         clientsClaim: true,
         skipWaiting: true,

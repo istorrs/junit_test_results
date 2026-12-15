@@ -22,7 +22,7 @@ const applyProjectFilter = async (matchCondition, jobName) => {
  * Get performance trends for tests or test suites
  * Query params: testId, classNamecontains, days, granularity
  */
-router.get('/trends', apiRateLimiter, async (req, res) => {
+router.get('/trends', apiRateLimiter, async (req, res, next) => {
     try {
         const { testId, className, days = 30, granularity = 'daily', job_name } = req.query;
 
@@ -110,8 +110,7 @@ router.get('/trends', apiRateLimiter, async (req, res) => {
 
         res.json({ success: true, data: { trends } });
     } catch (error) {
-        console.error('Error fetching performance trends:', error);
-        res.status(500).json({ error: 'Failed to fetch performance trends' });
+        next(error);
     }
 });
 
@@ -120,7 +119,7 @@ router.get('/trends', apiRateLimiter, async (req, res) => {
  * Get slowest tests
  * Query params: limit, days, threshold
  */
-router.get('/slowest', async (req, res) => {
+router.get('/slowest', async (req, res, next) => {
     try {
         const { limit = DEFAULT_QUERY_LIMIT, days = 7, threshold = 0, job_name } = req.query;
 
@@ -172,8 +171,7 @@ router.get('/slowest', async (req, res) => {
 
         res.json({ success: true, data: { slowest_tests: slowestTests } });
     } catch (error) {
-        console.error('Error fetching slowest tests:', error);
-        res.status(500).json({ error: 'Failed to fetch slowest tests' });
+        next(error);
     }
 });
 
@@ -182,7 +180,7 @@ router.get('/slowest', async (req, res) => {
  * Detect performance regressions using statistical analysis
  * Query params: days, threshold_percent, min_baseline_runs
  */
-router.get('/regressions', async (req, res) => {
+router.get('/regressions', async (req, res, next) => {
     try {
         const {
             days = 7,
@@ -298,8 +296,7 @@ router.get('/regressions', async (req, res) => {
             }
         });
     } catch (error) {
-        console.error('Error detecting performance regressions:', error);
-        res.status(500).json({ error: 'Failed to detect performance regressions' });
+        next(error);
     }
 });
 
@@ -307,7 +304,7 @@ router.get('/regressions', async (req, res) => {
  * GET /api/v1/performance/test/:testId
  * Get detailed performance history for a specific test
  */
-router.get('/test/:testId', apiRateLimiter, async (req, res) => {
+router.get('/test/:testId', apiRateLimiter, async (req, res, next) => {
     try {
         const { testId } = req.params;
         const { days = 90 } = req.query;
@@ -379,8 +376,7 @@ router.get('/test/:testId', apiRateLimiter, async (req, res) => {
             }
         });
     } catch (error) {
-        console.error('Error fetching test performance history:', error);
-        res.status(500).json({ error: 'Failed to fetch test performance history' });
+        next(error);
     }
 });
 

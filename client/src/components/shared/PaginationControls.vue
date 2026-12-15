@@ -108,18 +108,29 @@ select {
   border-radius: 0.375rem;
 }
 
-@media (max-width: 768px) {
+@media (max-width: 768px), (max-height: 650px) {
   .pagination-controls {
-    flex-direction: column;
-    align-items: stretch;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    margin-top: 0.5rem;
+    gap: 0.375rem 0.5rem;
+    padding: 0.375rem 0.5rem;
   }
 
   .page-navigation {
+    grid-column: 1 / -1;
     justify-content: space-between;
   }
 
   .result-range {
-    text-align: center;
+    font-size: 0.75rem;
+    text-align: right;
+  }
+}
+
+@media (min-width: 650px) and (max-height: 650px) {
+  .pagination-controls {
+    display: flex;
   }
 }
 </style>

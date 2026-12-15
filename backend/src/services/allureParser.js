@@ -1,3 +1,4 @@
+const { HttpError } = require('../utils/httpError');
 const { readAllureArchive } = require('./allureArchive');
 
 const ALLURE_STATUS_MAP = Object.freeze({
@@ -135,8 +136,16 @@ const parseAllureFiles = files => {
     return { results, containers, attachments, metadata };
 };
 
-const parseAllureArchive = async (archiveBuffer, limits) =>
-    parseAllureFiles(await readAllureArchive(archiveBuffer, limits));
+const parseAllureArchive = async (archiveBuffer, limits) => {
+    try {
+        return parseAllureFiles(await readAllureArchive(archiveBuffer, limits));
+    } catch (error) {
+        if (error.statusCode) throw error;
+        throw new HttpError(422, 'INVALID_ALLURE_ARCHIVE', 'Allure ZIP could not be read or contains invalid results', {
+            cause: error
+        });
+    }
+};
 
 module.exports = {
     mapStatus,

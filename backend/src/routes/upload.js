@@ -4,190 +4,134 @@ const multer = require('multer');
 const { parseJUnitXML } = require('../services/junitParser');
 const { importAllureArchive } = require('../services/allureImporter');
 const { detectFlakyTests } = require('../services/flakyDetector');
-const { validateUpload } = require('../middleware/validator');
+const { HttpError, describeError } = require('../utils/httpError');
 const logger = require('../utils/logger');
 
-// Configure multer for file uploads
-const storage = multer.memoryStorage();
+const maxFiles = parseInt(process.env.MAX_FILES) || 20;
 const upload = multer({
-    storage,
+    storage: multer.memoryStorage(),
     limits: {
-        fileSize: parseInt(process.env.MAX_FILE_SIZE) || 52428800 // 50MB default
-    },
-    fileFilter: (req, file, cb) => {
-        if (/\.(xml|zip)$/i.test(file.originalname)) {
-            cb(null, true);
-        } else {
-            cb(new Error('Only JUnit XML and Allure ZIP files are allowed'), false);
-        }
+        fileSize: parseInt(process.env.MAX_FILE_SIZE) || 52428800,
+        files: maxFiles
     }
 });
 
-// POST /api/v1/upload - Upload single JUnit XML file
-router.post('/', upload.single('file'), validateUpload, async (req, res, next) => {
-    try {
-        const filename = req.file.originalname;
-
-        // Parse CI metadata from request body
-        let ciMetadata = null;
-        if (req.body.ci_metadata) {
-            logger.info(`Raw CI metadata type: ${typeof req.body.ci_metadata}`);
-            logger.info(`Raw CI metadata value: ${JSON.stringify(req.body.ci_metadata)}`);
-            try {
-                ciMetadata =
-                    typeof req.body.ci_metadata === 'string'
-                        ? JSON.parse(req.body.ci_metadata)
-                        : req.body.ci_metadata;
-                logger.info(`Parsed CI metadata successfully: ${JSON.stringify(ciMetadata)}`);
-            } catch (e) {
-                logger.warn(`Invalid CI metadata format - Error: ${e.message}`);
-                logger.warn(`Raw value was: ${req.body.ci_metadata}`);
+const readUploadOptions = req => {
+    const { ci_metadata: rawMetadata, release_tag: tag, release_version: version } = req.body;
+    let ciMetadata = null;
+    if (rawMetadata !== undefined) {
+        try {
+            ciMetadata = typeof rawMetadata === 'string' ? JSON.parse(rawMetadata) : rawMetadata;
+        } catch {
+            throw new HttpError(400, 'INVALID_CI_METADATA', 'ci_metadata must be a valid JSON object');
+        }
+        if (!ciMetadata || typeof ciMetadata !== 'object' || Array.isArray(ciMetadata)) {
+            throw new HttpError(400, 'INVALID_CI_METADATA', 'ci_metadata must be a valid JSON object');
+        }
+        for (const key of ['job_name', 'provider', 'repository', 'build_id', 'commit_sha', 'branch', 'build_url']) {
+            const value = ciMetadata[key];
+            if (value !== undefined && value !== null && typeof value !== 'string' && !(key === 'build_id' && Number.isSafeInteger(value))) {
+                throw new HttpError(400, 'INVALID_CI_METADATA', `ci_metadata.${key} must be a scalar label`);
             }
-        } else {
-            logger.info('No CI metadata in request', { filename });
         }
-
-        // Parse release metadata from request body
-        const releaseMetadata = {
-            release_tag: req.body.release_tag || null,
-            release_version: req.body.release_version || null
-        };
-
-        if (releaseMetadata.release_tag || releaseMetadata.release_version) {
-            logger.info('Release metadata provided', releaseMetadata);
+        const build = ciMetadata.build_number;
+        if (build !== undefined && build !== null && build !== '' && (
+            !['string', 'number'].includes(typeof build) ||
+            !/^\d+$/.test(String(build)) ||
+            !Number.isSafeInteger(Number(build))
+        )) {
+            throw new HttpError(400, 'INVALID_CI_METADATA', 'ci_metadata.build_number must be a nonnegative integer');
         }
-
-        // Uploader info
-        const uploaderInfo = {
-            ip: req.ip,
-            user_agent: req.headers['user-agent'],
-            source: ciMetadata ? ciMetadata.provider : 'api'
-        };
-
-        // Parse and store
-        const requestedFormat = req.body.format?.toLowerCase();
-        const resultFormat = requestedFormat || (filename.toLowerCase().endsWith('.zip') ? 'allure' : 'junit');
-        if (!['junit', 'allure'].includes(resultFormat)) {
-            return res.status(400).json({ success: false, error: 'format must be junit or allure' });
+        const time = ciMetadata.build_time;
+        if (time !== undefined && time !== null && time !== '' && (typeof time !== 'string' || Number.isNaN(Date.parse(time)))) {
+            throw new HttpError(400, 'INVALID_CI_METADATA', 'ci_metadata.build_time must be a valid timestamp');
         }
-        const result =
-            resultFormat === 'allure'
-                ? await importAllureArchive(
-                    req.file.buffer,
-                    filename,
-                    ciMetadata,
-                    uploaderInfo,
-                    releaseMetadata
-                )
-                : await parseJUnitXML(
-                    req.file.buffer.toString('utf-8'),
-                    filename,
-                    ciMetadata,
-                    uploaderInfo,
-                    releaseMetadata
-                );
+    }
+    if ([tag, version].some(value => value !== undefined && typeof value !== 'string')) {
+        throw new HttpError(400, 'INVALID_RELEASE_METADATA', 'Release tag and version must be text');
+    }
+    return {
+        ciMetadata,
+        releaseMetadata: { release_tag: tag || null, release_version: version || null },
+        uploaderInfo: { ip: req.ip, user_agent: req.headers['user-agent'], source: ciMetadata?.provider || 'api' }
+    };
+};
 
-        if (!result.success) {
-            return res.status(409).json(result);
-        }
-
-        // Detect flaky tests asynchronously
-        detectFlakyTests(result.run_id).catch(err => {
-            logger.error('Error in flaky test detection', { error: err.message });
+const importFile = async (file, options, requestedFormat) => {
+    const filename = file.originalname;
+    if (!/\.(xml|zip)$/i.test(filename)) {
+        throw new HttpError(400, 'UNSUPPORTED_UPLOAD_TYPE', 'Only JUnit XML and Allure ZIP files are allowed');
+    }
+    const inferredFormat = filename.toLowerCase().endsWith('.zip') ? 'allure' : 'junit';
+    if (requestedFormat !== undefined && !['junit', 'allure'].includes(requestedFormat)) {
+        throw new HttpError(400, 'INVALID_UPLOAD_FORMAT', 'format must be junit or allure');
+    }
+    const { ciMetadata, uploaderInfo, releaseMetadata } = options;
+    const result = (requestedFormat || inferredFormat) === 'allure'
+        ? await importAllureArchive(file.buffer, filename, ciMetadata, uploaderInfo, releaseMetadata)
+        : await parseJUnitXML(file.buffer.toString('utf-8'), filename, ciMetadata, uploaderInfo, releaseMetadata);
+    if (!result.success) {
+        throw new HttpError(409, 'UPLOAD_CONFLICT', result.error || result.message || 'Upload conflicts with existing results');
+    }
+    if (!result.duplicate) {
+        detectFlakyTests(result.run_id).catch(error => {
+            logger.error('Flaky test detection failed', { error: error.message, run_id: result.run_id });
         });
+    }
+    return result;
+};
 
+router.post('/', upload.single('file'), async (req, res, next) => {
+    try {
+        if (!req.file) throw new HttpError(400, 'MISSING_UPLOAD', 'No file uploaded');
+        const rawFormat = req.body.format;
+        const format = typeof rawFormat === 'string' ? rawFormat.toLowerCase() || undefined : rawFormat;
+        const result = await importFile(req.file, readUploadOptions(req), format);
         res.status(201).json({
             success: true,
-            data: {
-                run_id: result.run_id,
-                file_upload_id: result.file_upload_id,
-                stats: result.stats
-            }
+            data: { run_id: result.run_id, file_upload_id: result.file_upload_id, stats: result.stats }
         });
     } catch (error) {
         next(error);
     }
 });
 
-// POST /api/v1/upload/batch - Upload multiple JUnit XML or Allure ZIP files
-router.post(
-    '/batch',
-    upload.array('files', parseInt(process.env.MAX_FILES) || 20),
-    async (req, res, next) => {
-        try {
-            const results = [];
-
-            for (const file of req.files) {
-                try {
-                    const filename = file.originalname;
-
-                    let ciMetadata = null;
-                    if (req.body.ci_metadata) {
-                        ciMetadata =
-                            typeof req.body.ci_metadata === 'string'
-                                ? JSON.parse(req.body.ci_metadata)
-                                : req.body.ci_metadata;
-                    }
-
-                    const releaseMetadata = {
-                        release_tag: req.body.release_tag || null,
-                        release_version: req.body.release_version || null
-                    };
-
-                    const uploaderInfo = {
-                        ip: req.ip,
-                        user_agent: req.headers['user-agent'],
-                        source: ciMetadata ? ciMetadata.provider : 'api'
-                    };
-
-                    const result = filename.toLowerCase().endsWith('.zip')
-                        ? await importAllureArchive(
-                            file.buffer,
-                            filename,
-                            ciMetadata,
-                            uploaderInfo,
-                            releaseMetadata
-                        )
-                        : await parseJUnitXML(
-                            file.buffer.toString('utf-8'),
-                            filename,
-                            ciMetadata,
-                            uploaderInfo,
-                            releaseMetadata
-                        );
-
-                    results.push({
-                        filename,
-                        ...result
-                    });
-
-                    if (result.success) {
-                        detectFlakyTests(result.run_id).catch(err => {
-                            logger.error('Error in flaky test detection', { error: err.message });
-                        });
-                    }
-                } catch (error) {
-                    results.push({
-                        filename: file.originalname,
-                        success: false,
-                        error: error.message
-                    });
-                }
+router.post('/batch', upload.array('files', maxFiles), async (req, res, next) => {
+    try {
+        if (!req.files?.length) throw new HttpError(400, 'MISSING_UPLOAD', 'No files uploaded');
+        const options = readUploadOptions(req);
+        const results = [];
+        for (const file of req.files) {
+            try {
+                results.push({ filename: file.originalname, ...await importFile(file, options) });
+            } catch (error) {
+                const { status, code, message } = describeError(error);
+                logger[status >= 500 ? 'error' : 'warn']('Batch file rejected', {
+                    error: error.message,
+                    ...(status >= 500 && { stack: error.stack }),
+                    filename: file.originalname,
+                    status,
+                    code
+                });
+                results.push({ filename: file.originalname, success: false, error: message, code, status });
             }
-
-            res.status(201).json({
-                success: true,
-                data: {
-                    total_files: req.files.length,
-                    successful: results.filter(r => r.success).length,
-                    failed: results.filter(r => !r.success).length,
-                    results
-                }
-            });
-        } catch (error) {
-            next(error);
         }
+        const successful = results.filter(result => result.success).length;
+        const failed = results.length - successful;
+        const statuses = new Set(results.map(result => result.status));
+        const status = successful
+            ? failed ? 207 : 201
+            : statuses.size === 1 ? results[0].status
+                : results.some(result => result.status >= 500) ? 500 : 422;
+        res.status(status).json({
+            success: successful > 0,
+            ...(!successful && { error: 'No files were imported', code: 'BATCH_UPLOAD_FAILED' }),
+            request_id: req.requestId,
+            data: { total_files: results.length, successful, failed, results }
+        });
+    } catch (error) {
+        next(error);
     }
-);
+});
 
 module.exports = router;

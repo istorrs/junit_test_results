@@ -5,8 +5,10 @@ const TestResult = require('../models/TestResult');
 const FileUpload = require('../models/FileUpload');
 const AllureAttachment = require('../models/AllureAttachment');
 const { calculateRunStats } = require('./runStats');
+const logger = require('../utils/logger');
+const runRollbacks = new Map();
 
-const rollbackUpload = async (
+const removeUploadRecords = async (
     { fileUploadId, runId, createdRun, errorMessage },
     {
         TestRunModel = TestRun,
@@ -29,11 +31,22 @@ const rollbackUpload = async (
     await TestSuiteModel.deleteMany({ file_upload_id: fileUploadId });
 
     if (runId) {
-        if (createdRun) {
+        const ownsRun = createdRun || (await FileUploadModel.findById(fileUploadId))?.created_run;
+        const otherUpload = ownsRun && await FileUploadModel.findOne({
+            _id: { $ne: fileUploadId },
+            run_id: runId,
+            status: { $in: ['processing', 'completed'] }
+        });
+        if (ownsRun && !otherUpload) {
             await TestRunModel.deleteOne({ _id: runId });
         } else {
             const stats = await calculateStats(runId);
-            await TestRunModel.findByIdAndUpdate(runId, stats);
+            if (otherUpload) {
+                await FileUploadModel.findByIdAndUpdate(otherUpload._id, { $set: { created_run: true } });
+            }
+            await TestRunModel.findByIdAndUpdate(
+                runId, otherUpload ? { ...stats, file_upload_id: otherUpload._id } : stats
+            );
         }
     }
 
@@ -49,4 +62,39 @@ const rollbackUpload = async (
     });
 };
 
-module.exports = { rollbackUpload };
+const rollbackUpload = async (details, dependencies) => {
+    if (!details.runId) return removeUploadRecords(details, dependencies);
+    const key = String(details.runId);
+    // Serialize ownership decisions for concurrent failures on the same run.
+    const pending = runRollbacks.get(key) || Promise.resolve();
+    const current = pending.catch(() => {}).then(() => removeUploadRecords(details, dependencies));
+    runRollbacks.set(key, current);
+    try {
+        await current;
+    } finally {
+        if (runRollbacks.get(key) === current) runRollbacks.delete(key);
+    }
+};
+
+const rollbackFailedUpload = async (details, originalError) => {
+    try {
+        // Retain the upload's unique hash until all of its records are cleaned up.
+        await FileUpload.findByIdAndUpdate(details.fileUploadId, {
+            status: 'cleanup_pending',
+            error_message: details.errorMessage,
+            ...(details.runId && { run_id: details.runId }),
+            ...(details.createdRun && { created_run: true })
+        });
+        await rollbackUpload(details);
+    } catch (cleanupError) {
+        logger.error('Upload cleanup must be resumed', {
+            file_upload_id: details.fileUploadId.toString(),
+            run_id: details.runId?.toString(),
+            error: cleanupError.message,
+            stack: cleanupError.stack,
+            original_error: originalError.message
+        });
+    }
+};
+
+module.exports = { rollbackUpload, rollbackFailedUpload };

@@ -1,20 +1,24 @@
 const logger = require('../utils/logger');
+const { describeError } = require('../utils/httpError');
 
-const errorHandler = (err, req, res, _next) => {
-    logger.error('Error occurred', {
-        message: err.message,
-        stack: err.stack,
-        url: req.url,
+const errorHandler = (err, req, res, next) => {
+    if (res.headersSent) return next(err);
+    const { status, code, message } = describeError(err);
+    logger[status >= 500 ? 'error' : 'warn']('Request failed', {
+        error: err.message,
+        ...(status >= 500 && { stack: err.stack, cause: err.cause?.message }),
+        request_id: req.requestId,
+        code,
+        status,
+        path: req.path,
         method: req.method
     });
 
-    const statusCode = err.statusCode || 500;
-    const message = err.message || 'Internal Server Error';
-
-    res.status(statusCode).json({
+    return res.status(status).json({
         success: false,
         error: message,
-        ...(process.env.NODE_ENV === 'development' && { stack: err.stack })
+        code,
+        request_id: req.requestId
     });
 };
 

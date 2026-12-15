@@ -30,7 +30,7 @@ async function fixStats() {
                 skipped,
                 time
             },
-            { new: true }
+            { returnDocument: 'after' }
         );
 
         console.log('Updated test run stats:', {

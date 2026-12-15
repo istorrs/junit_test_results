@@ -5,7 +5,18 @@
       <p class="subtitle">Compare test results across different releases and versions</p>
     </div>
 
-    <Card title="Select Releases to Compare">
+    <ResultsToolbar
+      v-model:expanded="selectionOpen"
+      label="release selection"
+      button-label="Change releases"
+    >
+      <template #summary>
+        <template v-if="comparison">
+          <span :title="comparison.release1.tag">Baseline: {{ comparison.release1.tag }}</span>
+          <span :title="comparison.release2.tag">Current: {{ comparison.release2.tag }}</span>
+        </template>
+        <span v-else>Select two releases</span>
+      </template>
       <div class="release-selectors">
         <div class="selector-group">
           <label for="release-1">Release 1 (Baseline)</label>
@@ -53,7 +64,7 @@
       >
         Choose two different releases to compare.
       </p>
-    </Card>
+    </ResultsToolbar>
 
     <div v-if="comparison" class="comparison-results">
       <div class="metrics-grid">
@@ -153,12 +164,14 @@ import { ref, watch } from 'vue'
 import { apiClient } from '../api/client'
 import type { ReleaseComparisonResponse } from '../api/client'
 import Card from '../components/shared/Card.vue'
+import ResultsToolbar from '../components/shared/ResultsToolbar.vue'
 import AsyncEntitySelect, {
   type EntityOptionsPage,
 } from '../components/shared/AsyncEntitySelect.vue'
 import { useTestDataStore } from '../stores/testData'
 
 const store = useTestDataStore()
+const selectionOpen = ref(true)
 const selectedRelease1 = ref('')
 const selectedRelease2 = ref('')
 const comparison = ref<ReleaseComparisonResponse | null>(null)
@@ -194,6 +207,7 @@ watch(
     selectedRelease1.value = ''
     selectedRelease2.value = ''
     comparison.value = null
+    selectionOpen.value = true
   }
 )
 
@@ -210,6 +224,7 @@ const compareReleases = async () => {
       selectedRelease2.value,
       store.globalProjectFilter || undefined
     )
+    selectionOpen.value = false
   } catch (err) {
     error.value = 'Failed to compare releases'
     console.error(err)

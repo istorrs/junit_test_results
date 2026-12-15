@@ -16,7 +16,8 @@ vi.mock('../../../api/client', () => ({
 vi.mock('../../shared/Modal.vue', () => ({
   default: {
     name: 'Modal',
-    template: '<div v-if="open" class="mock-modal"><slot name="header"></slot><slot></slot></div>',
+    template:
+      '<div v-if="open" class="mock-modal"><slot name="header"></slot><slot name="before-body"></slot><slot></slot></div>',
     props: ['open', 'size'],
     emits: ['close'],
   },
@@ -231,8 +232,7 @@ describe('TestDetailsModal', () => {
 
     await flushPromises()
 
-    // Should not crash, should handle error
-    expect(wrapper.find('.mock-modal').exists()).toBe(true)
+    expect(wrapper.get('.error-message').text()).toBe('Failed to load test details')
   })
 
   it('escapes HTML in captured system output', async () => {

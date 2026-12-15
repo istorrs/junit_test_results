@@ -83,12 +83,15 @@ describe('AttachmentViewer', () => {
 
   it('bakes the dashboard theme into the SVG document, not just the iframe tag, since the sandboxed document cannot see the page theme', async () => {
     vi.mocked(fetch).mockResolvedValue(
-      new Response('<svg><circle></circle></svg>', {
-        headers: {
-          'content-type': 'image/svg+xml',
-          'content-disposition': 'attachment; filename="trend.svg"',
-        },
-      })
+      new Response(
+        '<svg xmlns="http://www.w3.org/2000/svg" aria-label="Power > limit"><circle/></svg>',
+        {
+          headers: {
+            'content-type': 'image/svg+xml',
+            'content-disposition': 'attachment; filename="trend.svg"',
+          },
+        }
+      )
     )
     const createObjectURL = vi.mocked(URL.createObjectURL)
 
@@ -101,6 +104,11 @@ describe('AttachmentViewer', () => {
     expect(wrapper.find('iframe.attachment-svg').exists()).toBe(true)
     const darkBlob = createObjectURL.mock.calls.at(-1)?.[0] as Blob
     const darkMarkup = await darkBlob.text()
+    const svg = new DOMParser().parseFromString(darkMarkup, 'image/svg+xml').documentElement
+    expect(svg.localName).toBe('svg')
+    expect(svg.getAttribute('aria-label')).toBe('Power > limit')
+    expect(svg.firstElementChild?.localName).toBe('style')
+    expect(svg.firstElementChild?.namespaceURI).toBe(svg.namespaceURI)
     expect(darkMarkup).toContain('color-scheme:dark')
     expect(darkMarkup).toContain('background:#0d1117')
 

@@ -7,7 +7,7 @@ This guide will help you set up the JUnit Test Results Dashboard with MongoDB ba
 **What you'll install:**
 
 - MongoDB 7.0 (database)
-- Node.js 20 LTS (backend runtime)
+- Node.js 20.19 or newer (backend runtime)
 - PM2 (process manager)
 - Nginx (web server for frontend)
 - Backend API (Express.js)

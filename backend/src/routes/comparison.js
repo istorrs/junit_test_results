@@ -12,7 +12,7 @@ const { apiRateLimiter } = require('../middleware/rateLimiter');
  * Compare two test runs side by side
  * Query params: run1, run2
  */
-router.get('/runs', async (req, res) => {
+router.get('/runs', async (req, res, next) => {
     try {
         const { run1, run2 } = req.query;
 
@@ -220,8 +220,7 @@ router.get('/runs', async (req, res) => {
 
         res.json({ success: true, data: comparison });
     } catch (error) {
-        console.error('Error comparing test runs:', error);
-        res.status(500).json({ error: 'Failed to compare test runs' });
+        next(error);
     }
 });
 
@@ -230,7 +229,7 @@ router.get('/runs', async (req, res) => {
  * Get comparison history for a specific test across multiple runs
  * Query params: limit, days
  */
-router.get('/test/:testId', apiRateLimiter, async (req, res) => {
+router.get('/test/:testId', apiRateLimiter, async (req, res, next) => {
     try {
         const { testId } = req.params;
         const { limit = DEFAULT_QUERY_LIMIT, days = 30 } = req.query;
@@ -311,8 +310,7 @@ router.get('/test/:testId', apiRateLimiter, async (req, res) => {
             }
         });
     } catch (error) {
-        console.error('Error fetching test comparison history:', error);
-        res.status(500).json({ error: 'Failed to fetch test comparison history' });
+        next(error);
     }
 });
 

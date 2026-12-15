@@ -106,17 +106,11 @@ const getLineClass = (line: string): string => {
 }
 
 const copyToClipboard = () => {
-  console.log(
-    '[ErrorStackTrace] copyToClipboard called, stackTrace length:',
-    props.stackTrace?.length
-  )
-
   // Check if Clipboard API is available
   if (navigator.clipboard && navigator.clipboard.writeText) {
     navigator.clipboard
       .writeText(props.stackTrace)
       .then(() => {
-        console.log('[ErrorStackTrace] Stack trace copied to clipboard successfully')
         alert('Stack trace copied to clipboard!')
       })
       .catch((err) => {
@@ -125,7 +119,6 @@ const copyToClipboard = () => {
       })
   } else {
     // Fallback for browsers/contexts where Clipboard API is not available
-    console.warn('[ErrorStackTrace] Clipboard API not available, using fallback')
     fallbackCopyToClipboard()
   }
 }
@@ -143,7 +136,6 @@ const fallbackCopyToClipboard = () => {
   try {
     const successful = document.execCommand('copy')
     if (successful) {
-      console.log('[ErrorStackTrace] Stack trace copied using fallback method')
       alert('Stack trace copied to clipboard!')
     } else {
       console.error('[ErrorStackTrace] Fallback copy failed')

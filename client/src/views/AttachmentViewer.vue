@@ -9,17 +9,42 @@
         <a v-if="objectUrl" :href="objectUrl" :download="fileName" class="download-link">
           Download
         </a>
+        <Button
+          v-if="
+            !loading && !error && (textContent !== null || (isImage && objectUrl) || inlineChart)
+          "
+          type="button"
+          class="copy-attachment"
+          variant="secondary"
+          :aria-label="`${copyState === 'error' ? 'Retry copying' : 'Copy'} ${copyKind}`"
+          :disabled="copyState === 'copying'"
+          @click="copyAttachment"
+        >
+          {{ copyState === 'copied' ? 'Copied' : copyLabel }}
+        </Button>
         <Button variant="secondary" @click="closeViewer">Close</Button>
       </div>
+      <span class="copy-feedback" role="status">{{ copyFeedback }}</span>
     </header>
+    <p v-if="copyState === 'error'" class="copy-error">{{ copyFeedback }}</p>
 
     <div v-if="loading" class="viewer-state">Loading attachment…</div>
     <div v-else-if="error" class="viewer-state error" role="alert">{{ error }}</div>
     <!-- renderAnsi escapes attachment text before adding its ANSI color spans. -->
     <!-- eslint-disable-next-line vue/no-v-html -->
-    <pre v-else-if="textContent !== null" class="attachment-content" v-html="ansiHtml"></pre>
-    <div v-else-if="isDocument && previewUrl" class="attachment-frame">
+    <pre
+      v-else-if="textContent !== null"
+      ref="textPreview"
+      class="attachment-content"
+      v-html="ansiHtml"
+    ></pre>
+    <div
+      v-else-if="isDocument && previewUrl"
+      class="attachment-frame"
+      :class="{ 'attachment-frame-sized': svgAspectRatio !== null }"
+    >
       <div class="attachment-zoom-controls">
+        <button v-if="zoom !== 1" type="button" class="zoom-reset" @click="resetZoom">Reset</button>
         <button
           type="button"
           class="zoom-button"
@@ -39,16 +64,17 @@
         >
           +
         </button>
-        <button v-if="zoom !== 1" type="button" class="zoom-reset" @click="resetZoom">Reset</button>
       </div>
-      <div class="attachment-frame-scroll">
-        <div class="attachment-frame-spacer" :style="spacerStyle">
+      <div
+        class="attachment-frame-scroll"
+        :class="{ 'attachment-frame-fit': svgAspectRatio !== null, 'attachment-frame-svg': isSvg }"
+        :style="frameStyle"
+      >
+        <div class="attachment-frame-spacer">
           <iframe
-            ref="iframeEl"
             :src="previewUrl"
             :title="fileName"
             :class="['attachment-document', { 'attachment-svg': isSvg }]"
-            :style="iframeStyle"
             sandbox=""
           ></iframe>
         </div>
@@ -67,10 +93,17 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onMounted, onUnmounted, ref, watch, watchEffect } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watchEffect } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import Button from '../components/shared/Button.vue'
 import { renderAnsi } from '../utils/ansi'
+import { writeClipboardImage, writeClipboardText } from '../utils/clipboard'
+import {
+  addSvgStyles,
+  extractInlineChart,
+  readSvgSize,
+  renderImageAsPng,
+} from '../utils/imagePreview'
 import { useTheme } from '../composables/useTheme'
 
 const route = useRoute()
@@ -81,17 +114,48 @@ const error = ref('')
 const fileName = ref('attachment')
 const contentType = ref('')
 const textContent = ref<string | null>(null)
+const textPreview = ref<HTMLPreElement>()
+const copyState = ref<'idle' | 'copying' | 'copied' | 'error'>('idle')
+const copyKind = computed(() => (textContent.value !== null ? 'attachment text' : 'image'))
+const copyLabel = computed(() => (textContent.value !== null ? 'Copy' : 'Copy image'))
+const copyFeedback = computed(() => {
+  if (copyState.value === 'copied') return `Copied ${copyKind.value} to clipboard`
+  if (copyState.value === 'error') {
+    if (copyKind.value === 'image' && !window.isSecureContext) {
+      return 'Copying images requires HTTPS or localhost. Use Download on this connection.'
+    }
+    return `Could not copy ${copyKind.value}. Try again or use Download.`
+  }
+  return ''
+})
+
+const copyAttachment = async () => {
+  copyState.value = 'copying'
+  try {
+    if (textPreview.value) {
+      await writeClipboardText(textPreview.value.textContent ?? '')
+    } else {
+      await writeClipboardImage(copyImageAsPng)
+    }
+    copyState.value = 'copied'
+  } catch {
+    copyState.value = 'error'
+  }
+}
 const objectUrl = ref('')
 const previewUrl = ref('')
 const documentMarkup = ref<string | null>(null)
-const iframeEl = ref<HTMLIFrameElement | null>(null)
+const inlineChart = ref<string | null>(null)
+const svgSize = ref<ReturnType<typeof readSvgSize>>(null)
+const svgAspectRatio = computed(() => {
+  const size = svgSize.value
+  return size ? size.width / size.height : null
+})
 
 const MIN_ZOOM = 0.5
 const MAX_ZOOM = 3
 const ZOOM_STEP = 0.25
 const zoom = ref(1)
-const baseWidth = ref(0)
-const baseHeight = ref(0)
 const isImage = computed(() => contentType.value.startsWith('image/'))
 const isHtml = computed(() => contentType.value === 'text/html')
 const isSvg = computed(() => contentType.value === 'image/svg+xml')
@@ -112,16 +176,46 @@ const THEME_COLORS = {
 const themeDocument = (markup: string, kind: 'html' | 'svg', theme: keyof typeof THEME_COLORS) => {
   const { bg, scheme } = THEME_COLORS[theme]
   if (kind === 'svg') {
-    const style = `<style>:root{color-scheme:${scheme}}svg{background:${bg}}</style>`
-    return new Blob([markup.replace(/<svg([^>]*)>/i, `<svg$1>${style}`)], {
+    const fit = svgAspectRatio.value ? 'width:100%;height:100%;display:block;' : ''
+    const css = `:root{color-scheme:${scheme};background:${bg};${fit}}`
+    return new Blob([addSvgStyles(markup, css)], {
       type: 'image/svg+xml',
     })
   }
-  const style = `<style>:root{color-scheme:${scheme}}html,body{background:${bg};margin:0}</style>`
+  let scrollbarStyles = ''
+  if (scheme === 'dark') {
+    const rootStyle = getComputedStyle(document.documentElement)
+    const thumb = rootStyle.getPropertyValue('--scrollbar-thumb').trim()
+    const track = rootStyle.getPropertyValue('--scrollbar-track').trim()
+    if (thumb && track) {
+      scrollbarStyles = `
+        :root{scrollbar-color:${thumb} ${track}}
+        @supports not (scrollbar-color: auto) {
+          ::-webkit-scrollbar{width:12px;height:12px}
+          ::-webkit-scrollbar-track,::-webkit-scrollbar-corner{background:${track}}
+          ::-webkit-scrollbar-thumb{background:${thumb};border:2px solid ${track};border-radius:6px}
+        }`
+    }
+  }
+  const style = `<style>:root{color-scheme:${scheme}}html,body{background:${bg};margin:0}${scrollbarStyles}</style>`
   if (/<head[^>]*>/i.test(markup)) {
     return new Blob([markup.replace(/<head([^>]*)>/i, `<head$1>${style}`)], { type: 'text/html' })
   }
   return new Blob([`${style}${markup}`], { type: 'text/html' })
+}
+
+const copyImageAsPng = async () => {
+  const chart = isSvg.value ? documentMarkup.value : inlineChart.value
+  if (!chart) return renderImageAsPng(objectUrl.value)
+
+  const theme = currentTheme.value
+  const size = svgSize.value ?? readSvgSize(chart)
+  const source = URL.createObjectURL(themeDocument(chart, 'svg', theme))
+  try {
+    return await renderImageAsPng(source, size, THEME_COLORS[theme].scheme)
+  } finally {
+    URL.revokeObjectURL(source)
+  }
 }
 
 const parseFilename = (header: string | null) => {
@@ -151,7 +245,10 @@ const loadAttachment = async () => {
     ) {
       textContent.value = await blob.text()
     } else if (isHtml.value || isSvg.value) {
-      documentMarkup.value = await blob.text()
+      const markup = await blob.text()
+      if (isSvg.value) svgSize.value = readSvgSize(markup)
+      else inlineChart.value = extractInlineChart(markup)
+      documentMarkup.value = markup
     }
   } catch (cause) {
     error.value = cause instanceof Error ? cause.message : 'Failed to load attachment'
@@ -177,19 +274,6 @@ watchEffect(() => {
   if (previous) URL.revokeObjectURL(previous)
 })
 
-// The iframe's own layout box (pre-transform) is the zoom baseline; a CSS
-// transform doesn't change it, so it only needs remeasuring on reflow.
-const measureBaseSize = () => {
-  if (!iframeEl.value) return
-  const rect = iframeEl.value.getBoundingClientRect()
-  if (rect.width > 0) baseWidth.value = rect.width
-  if (rect.height > 0) baseHeight.value = rect.height
-}
-
-const handleWindowResize = () => {
-  if (zoom.value === 1) measureBaseSize()
-}
-
 const zoomIn = () => {
   zoom.value = Math.min(MAX_ZOOM, Math.round((zoom.value + ZOOM_STEP) * 100) / 100)
 }
@@ -200,38 +284,15 @@ const resetZoom = () => {
   zoom.value = 1
 }
 
-const iframeStyle = computed(() =>
-  baseWidth.value && baseHeight.value
-    ? {
-        width: `${baseWidth.value}px`,
-        height: `${baseHeight.value}px`,
-        transform: `scale(${zoom.value})`,
-      }
-    : {}
-)
-const spacerStyle = computed(() =>
-  baseWidth.value && baseHeight.value
-    ? {
-        width: `${baseWidth.value * zoom.value}px`,
-        height: `${baseHeight.value * zoom.value}px`,
-      }
-    : {}
-)
+const frameStyle = computed(() => ({
+  '--chart-ratio': svgAspectRatio.value ?? undefined,
+  '--chart-zoom': zoom.value,
+}))
 
-watch(iframeEl, async (el) => {
-  if (!el) return
-  await nextTick()
-  measureBaseSize()
-})
-
-onMounted(() => {
-  loadAttachment()
-  window.addEventListener('resize', handleWindowResize)
-})
+onMounted(loadAttachment)
 onUnmounted(() => {
   if (objectUrl.value) URL.revokeObjectURL(objectUrl.value)
   if (previewUrl.value) URL.revokeObjectURL(previewUrl.value)
-  window.removeEventListener('resize', handleWindowResize)
 })
 </script>
 
@@ -267,7 +328,24 @@ onUnmounted(() => {
   color: var(--text-secondary);
 }
 .viewer-actions {
+  flex-wrap: wrap;
   gap: 0.75rem;
+}
+.copy-attachment {
+  min-width: 5rem;
+}
+.copy-feedback {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+.copy-error {
+  margin: 0 0 0.5rem;
+  color: var(--error-color);
+  font-size: 0.875rem;
 }
 .download-link {
   padding: 0.5rem 1rem;
@@ -314,16 +392,22 @@ onUnmounted(() => {
   border-radius: 0.5rem;
 }
 .attachment-frame {
+  --frame-gap: 0.5rem;
+  --zoom-toolbar-height: 1.75rem;
   display: flex;
   flex-direction: column;
   flex: 1 1 auto;
   min-height: 0;
-  gap: 0.5rem;
+  gap: var(--frame-gap);
+}
+.attachment-frame-sized {
+  container-type: size;
 }
 .attachment-zoom-controls {
   display: flex;
   align-items: center;
   align-self: flex-end;
+  min-height: var(--zoom-toolbar-height);
   gap: 0.5rem;
 }
 .zoom-button {
@@ -343,7 +427,8 @@ onUnmounted(() => {
   opacity: 0.5;
 }
 .zoom-level {
-  min-width: 3.5rem;
+  width: 3.5rem;
+  font-variant-numeric: tabular-nums;
   color: var(--text-secondary);
   font-size: 0.875rem;
   text-align: center;
@@ -358,6 +443,8 @@ onUnmounted(() => {
   cursor: pointer;
 }
 .attachment-frame-scroll {
+  --preview-height: 30rem;
+  container-type: inline-size;
   flex: 1 1 auto;
   min-height: 0;
   overflow: auto;
@@ -365,23 +452,39 @@ onUnmounted(() => {
   border: 1px solid var(--border-color);
   border-radius: 0.5rem;
 }
+.attachment-frame-svg {
+  --preview-height: clamp(30rem, 75vh, 900px);
+}
 .attachment-frame-spacer {
   position: relative;
-  min-width: 100%;
-  min-height: 30rem;
+  width: calc(100cqw * var(--chart-zoom));
+  height: calc(var(--preview-height) * var(--chart-zoom));
+  overflow: clip;
 }
 .attachment-document {
   position: absolute;
   top: 0;
   left: 0;
   display: block;
-  width: 100%;
-  min-height: 30rem;
+  width: 100cqw;
+  height: var(--preview-height);
   border: none;
+  transform: scale(var(--chart-zoom));
   transform-origin: top left;
 }
-.attachment-svg {
-  height: min(75vh, 900px);
+.attachment-frame-fit {
+  flex: 0 1 auto;
+}
+.attachment-frame-fit .attachment-frame-spacer {
+  --chart-max-height: max(0px, 100cqh - var(--zoom-toolbar-height) - var(--frame-gap) - 2px);
+  aspect-ratio: var(--chart-ratio);
+  width: calc(min(100cqw, var(--chart-max-height) * var(--chart-ratio)) * var(--chart-zoom));
+  height: auto;
+}
+.attachment-frame-fit .attachment-document {
+  width: 100%;
+  height: 100%;
+  transform: none;
 }
 .viewer-state.error {
   color: var(--error-color);
@@ -394,6 +497,19 @@ onUnmounted(() => {
   .viewer-header {
     align-items: flex-start;
     flex-direction: column;
+    gap: 0.5rem;
+    margin-bottom: 0.5rem;
+  }
+  .viewer-header h1 {
+    font-size: 1.125rem;
+    line-height: 1.35;
+    overflow-wrap: anywhere;
+  }
+  .viewer-header p {
+    font-size: 0.875rem;
+  }
+  .viewer-actions {
+    gap: 0.375rem;
   }
 }
 </style>

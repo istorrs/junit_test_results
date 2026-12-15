@@ -1,10 +1,28 @@
 <template>
-  <div class="data-table">
-    <div v-if="$slots.filters" class="table-filters">
-      <slot name="filters" />
+  <div class="data-table" :class="{ 'data-table-scroll-rows': scrollRows }">
+    <div v-if="$slots.filters" class="filters-container">
+      <Button
+        v-if="$slots.filters && scrollRows"
+        class="filter-toggle"
+        size="sm"
+        variant="secondary"
+        :aria-controls="filterId"
+        :aria-expanded="filtersOpen"
+        @click="filtersOpen = !filtersOpen"
+      >
+        {{ filtersOpen ? 'Hide filters' : 'Filters' }}{{ filtersActive ? ' (active)' : '' }}
+      </Button>
+      <div
+        v-if="$slots.filters"
+        :id="filterId"
+        class="table-filters"
+        :class="{ 'table-filters-open': filtersOpen }"
+      >
+        <slot name="filters" />
+      </div>
     </div>
 
-    <div class="table-wrapper">
+    <div ref="tableWrapper" class="table-wrapper">
       <table>
         <thead>
           <tr>
@@ -29,7 +47,9 @@
                   <span v-else class="sort-placeholder">↕</span>
                 </span>
               </button>
-              <div v-else class="th-content">{{ column.label }}</div>
+              <div v-else class="th-content">
+                <slot :name="`header-${column.key}`">{{ column.label }}</slot>
+              </div>
             </th>
           </tr>
         </thead>
@@ -108,7 +128,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed } from 'vue'
+import { ref, computed, useId, watch } from 'vue'
 import Button from './Button.vue'
 
 interface Column {
@@ -125,6 +145,8 @@ interface Props {
   paginate?: boolean
   pageSize?: number
   rowClickable?: boolean
+  scrollRows?: boolean
+  filtersActive?: boolean
   manualSort?: boolean
   sortKey?: string
   sortOrder?: 'asc' | 'desc'
@@ -146,6 +168,17 @@ const emit = defineEmits<{
   'row-click': [row: Record<string, any>]
   'sort-change': [sort: { key: string; order: 'asc' | 'desc' }]
 }>()
+
+const filterId = useId()
+const filtersOpen = ref(false)
+const tableWrapper = ref<HTMLElement>()
+
+watch(
+  () => props.data,
+  () => {
+    if (props.scrollRows && tableWrapper.value) tableWrapper.value.scrollTop = 0
+  }
+)
 
 const localSortKey = ref<string>('')
 const localSortOrder = ref<'asc' | 'desc'>('asc')
@@ -244,6 +277,32 @@ const goToPage = (page: number) => {
 <style scoped>
 .data-table {
   width: 100%;
+}
+
+.data-table-scroll-rows {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+}
+
+.data-table-scroll-rows .table-wrapper {
+  flex: 1;
+  min-height: 0;
+  overscroll-behavior: contain;
+  scroll-padding-top: 3.5rem;
+}
+
+.data-table-scroll-rows th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--bg-tertiary);
+  box-shadow: inset 0 -1px var(--border-color);
+}
+
+.data-table-scroll-rows .filter-toggle {
+  display: none;
 }
 
 .table-filters {
@@ -418,5 +477,39 @@ td.non-clickable {
   font-size: 0.875rem;
   color: var(--text-secondary);
   white-space: nowrap;
+}
+
+@media (max-width: 768px), (max-height: 650px) {
+  .data-table-scroll-rows .filters-container {
+    position: relative;
+    z-index: 2;
+    flex-shrink: 0;
+  }
+
+  .data-table-scroll-rows .filter-toggle {
+    display: inline-flex;
+    align-self: flex-start;
+    margin-bottom: 0.5rem;
+  }
+
+  .data-table-scroll-rows .table-filters {
+    display: none;
+  }
+
+  .data-table-scroll-rows .table-filters-open {
+    display: block;
+    position: absolute;
+    inset-inline: 0;
+    top: 100%;
+    max-height: 40dvh;
+    overflow-y: auto;
+    padding: 0.625rem;
+    box-shadow: 0 0.5rem 1rem rgb(0 0 0 / 20%);
+  }
+
+  .data-table-scroll-rows th {
+    padding: 0.5rem;
+    white-space: nowrap;
+  }
 }
 </style>
