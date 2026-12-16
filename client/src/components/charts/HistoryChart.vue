@@ -29,8 +29,6 @@ const props = defineProps<Props>()
 const chartRef = ref<HTMLElement>()
 let chartInstance: echarts.ECharts | null = null
 let themeObserver: MutationObserver | null = null
-let retryCount = 0
-let lastLoggedRetry = 0
 
 const hasData = computed(() => props.data && props.data.length > 0)
 const statusForValue = (value: number) => {
@@ -71,32 +69,7 @@ const initChart = () => {
   const containerWidth = chartRef.value.offsetWidth
   const containerHeight = chartRef.value.offsetHeight
 
-  if (containerWidth === 0 || containerHeight === 0) {
-    retryCount++
-    // Only log every 20 attempts (every 2 seconds) to avoid console spam
-    if (retryCount === 1 || retryCount - lastLoggedRetry >= 20) {
-      console.warn(
-        `[HistoryChart] Container has no dimensions, delaying init (attempt ${retryCount})`
-      )
-      lastLoggedRetry = retryCount
-    }
-    // Stop retrying after 100 attempts (10 seconds)
-    if (retryCount < 100) {
-      setTimeout(() => initChart(), 100)
-    }
-    return
-  }
-
-  // Reset retry counter on successful init
-  retryCount = 0
-  lastLoggedRetry = 0
-
-  console.log(
-    '[HistoryChart] Initializing chart with container size:',
-    containerWidth,
-    'x',
-    containerHeight
-  )
+  if (containerWidth === 0 || containerHeight === 0) return
 
   const isDark = document.documentElement.getAttribute('data-theme') === 'dark'
 
@@ -311,37 +284,28 @@ const initChart = () => {
 }
 
 const handleResize = () => {
-  chartInstance?.resize()
+  if (!chartRef.value?.offsetWidth || !chartRef.value.offsetHeight) return
+  if (chartInstance) chartInstance.resize()
+  else initChart()
 }
 
 // Expose resize method for parent components
-const resize = () => {
-  handleResize()
-}
-
-defineExpose({ resize })
+defineExpose({ resize: handleResize })
 
 watch(
   () => props.data,
   async () => {
-    if (chartInstance && hasData.value) {
-      chartInstance.dispose()
-      await nextTick()
-      initChart()
-    } else if (!chartInstance && hasData.value) {
-      await nextTick()
-      initChart()
-    }
+    chartInstance?.dispose()
+    chartInstance = null
+    await nextTick()
+    handleResize()
   },
   { deep: true }
 )
 
-onMounted(async () => {
-  if (hasData.value) {
-    await nextTick()
-    initChart()
-    window.addEventListener('resize', handleResize)
-  }
+onMounted(() => {
+  handleResize()
+  window.addEventListener('resize', handleResize)
 })
 
 onUnmounted(() => {

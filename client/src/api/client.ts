@@ -10,6 +10,9 @@ export interface RunFilters extends PaginationParams {
   to_date?: string
   search?: string
   status?: 'passed' | 'failed' | 'mixed'
+  outcomes?: string
+  outcome_match?: 'any' | 'all'
+  no_passes?: boolean
   sort_by?:
     | 'name'
     | 'timestamp'
@@ -33,6 +36,7 @@ export interface StatsFilters {
 export interface TestCaseFilters extends PaginationParams {
   run_id?: string
   status?: string
+  outcomes?: string
   class_name?: string
   job_name?: string
   search?: string
@@ -61,6 +65,7 @@ export interface TestRun {
   skipped: number
   time: number
   pass_rate?: number
+  allure_metadata?: AllureRunMetadata
   ci_metadata?: {
     job_name?: string
     branch?: string
@@ -108,6 +113,7 @@ export interface TestCase {
   stop?: string
   status_details?: Record<string, unknown>
   labels?: Array<{ name: string; value: string }>
+  firmware_tags?: string[]
   parameters?: AllureParameter[]
   links?: Array<{ name?: string; url: string; type?: string }>
   steps?: AllureStep[]
@@ -125,21 +131,23 @@ export interface TestCase {
     branch?: string
     build_number?: string
   }
-  run_allure_metadata?: {
-    executor?: {
-      name?: string
-      type?: string
-      url?: string
-      buildName?: string
-      buildUrl?: string
-      reportName?: string
-    } | null
-    environment?: Record<string, string>
-    categories?: Array<Record<string, unknown>>
-  }
+  run_allure_metadata?: AllureRunMetadata
   suite_properties?: Record<string, any>
   created_at?: string
   updated_at?: string
+}
+
+interface AllureRunMetadata {
+  executor?: {
+    name?: string
+    type?: string
+    url?: string
+    buildName?: string
+    buildUrl?: string
+    reportName?: string
+  } | null
+  environment?: Record<string, string>
+  categories?: Array<Record<string, unknown>>
 }
 
 export interface AllureAttachmentReference {
@@ -584,7 +592,10 @@ class ApiClient {
     return this.request<Stats>(`/stats/overview${queryString}`)
   }
 
-  async getTestCases(filters: TestCaseFilters = {}): Promise<TestCasesResponse> {
+  async getTestCases(
+    filters: TestCaseFilters = {},
+    signal?: AbortSignal
+  ): Promise<TestCasesResponse> {
     const params = {
       page: filters.page || 1,
       limit: filters.limit || DEFAULT_QUERY_LIMIT,
@@ -592,7 +603,10 @@ class ApiClient {
     }
 
     const queryString = this.buildQueryString(params)
-    const response = await this.request<any>(`/cases${queryString}`)
+    const response = await this.request<any>(
+      `/cases${queryString}`,
+      signal ? { signal } : undefined
+    )
 
     // Transform backend response to match frontend expectations
     // Backend now returns standardized field names via toJSON transforms

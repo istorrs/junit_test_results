@@ -76,6 +76,7 @@ const props = withDefaults(
 
 const emit = defineEmits<{
   'update:modelValue': [value: string]
+  'selection-change': [option: EntityOption | null]
 }>()
 
 const search = ref('')
@@ -117,6 +118,7 @@ const handleSelection = (event: Event) => {
   const value = (event.target as HTMLSelectElement).value
   selectedOption.value = options.value.find((option) => option.value === value) || null
   emit('update:modelValue', value)
+  emit('selection-change', selectedOption.value)
 }
 
 watch(search, () => {

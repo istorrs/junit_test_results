@@ -23,7 +23,7 @@
       </div>
     </template>
 
-    <div class="tabs-container">
+    <template #before-body>
       <div class="tabs-nav" role="tablist" aria-label="Test details sections">
         <button
           v-for="tab in tabs"
@@ -36,7 +36,9 @@
           {{ tab.label }}
         </button>
       </div>
+    </template>
 
+    <template #default>
       <div class="tab-content">
         <div v-if="loading" class="loading-state">
           <div class="spinner"></div>
@@ -107,26 +109,39 @@
             <AllureDetails v-if="testCaseDetails" :test="testCaseDetails" />
           </div>
 
-          <!-- Failure Details Tab -->
+          <!-- Result Details Tab -->
           <div v-show="activeTab === 'failure'" class="tab-panel">
-            <div v-if="errorMessage || errorType || stackTrace" class="failure-details">
+            <div
+              v-if="displayMessage || (!isSkipped && (errorType || stackTrace))"
+              class="failure-details"
+            >
               <div class="error-header">
-                <h3>Error Information</h3>
-                <span v-if="errorType" class="error-type-badge">{{ errorType }}</span>
+                <h3>{{ isSkipped ? 'Skip Information' : 'Error Information' }}</h3>
+                <span v-if="!isSkipped && errorType" class="error-type-badge">{{ errorType }}</span>
               </div>
 
-              <div v-if="errorMessage" class="error-message-box">
-                <h4>Error Message</h4>
-                <pre>{{ errorMessage }}</pre>
+              <div
+                v-if="displayMessage"
+                class="result-message-box"
+                :data-test-status="normalizeResultStatus(status)"
+              >
+                <h4>{{ isSkipped ? 'Skip Reason' : 'Error Message' }}</h4>
+                <pre>{{ displayMessage }}</pre>
               </div>
 
-              <div v-if="stackTrace" class="stack-trace-section">
+              <div v-if="!isSkipped && stackTrace" class="stack-trace-section">
                 <h4>Stack Trace</h4>
                 <ErrorStackTrace :stack-trace="stackTrace" :collapsible="true" />
               </div>
             </div>
             <div v-else class="empty-state">
-              <p>No failure details available - test passed or no error data recorded</p>
+              <p>
+                {{
+                  isSkipped
+                    ? 'No skip reason recorded'
+                    : 'No failure details available - test passed or no error data recorded'
+                }}
+              </p>
             </div>
           </div>
 
@@ -149,7 +164,7 @@
                     </tr>
                   </thead>
                   <tbody>
-                    <tr v-for="run in historyData.slice(0, 10)" :key="run.run_id">
+                    <tr v-for="run in historyData" :key="run.run_id">
                       <td>{{ formatDate(run.timestamp) }}</td>
                       <td>
                         <span
@@ -163,7 +178,16 @@
                         >
                       </td>
                       <td>{{ formatDuration(run.time * 1000) }}</td>
-                      <td class="run-id">{{ run.run_id.slice(0, 8) }}</td>
+                      <td class="run-id">
+                        <button
+                          type="button"
+                          class="history-run-link"
+                          :aria-label="`Open test run ${run.run_id}`"
+                          @click="openTestRun(run.run_id)"
+                        >
+                          {{ run.run_id.slice(0, 8) }}
+                        </button>
+                      </td>
                     </tr>
                   </tbody>
                 </table>
@@ -229,6 +253,10 @@
                   <label>Branch</label>
                   <span class="code-value">{{ ciMetadata.branch || 'N/A' }}</span>
                 </div>
+                <div v-if="firmwareVersion" class="metadata-item">
+                  <label>Firmware</label>
+                  <span class="code-value">{{ firmwareVersion }}</span>
+                </div>
               </div>
 
               <!-- Test Suite Properties (from JUnit XML) -->
@@ -265,7 +293,7 @@
           </div>
         </div>
       </div>
-    </div>
+    </template>
 
     <template #footer>
       <div class="modal-footer">
@@ -277,6 +305,7 @@
 
 <script setup lang="ts">
 import { ref, watch, computed, nextTick } from 'vue'
+import { useRouter } from 'vue-router'
 import Modal from '../shared/Modal.vue'
 import Button from '../shared/Button.vue'
 import FlakinessIndicator from '../shared/FlakinessIndicator.vue'
@@ -295,6 +324,7 @@ interface Props {
   status: string
   duration?: number
   errorMessage?: string
+  skippedMessage?: string
   errorType?: string
   stackTrace?: string
   className?: string
@@ -305,6 +335,7 @@ interface Props {
 }
 
 const props = defineProps<Props>()
+const router = useRouter()
 const emit = defineEmits<{
   close: []
 }>()
@@ -318,45 +349,61 @@ const historyChartRef = ref<InstanceType<typeof HistoryChart> | null>(null)
 const flakinessData = ref<any>(null)
 const historyData = ref<any[]>([])
 const testCaseDetails = ref<any>(null)
+const firmwareVersion = computed(
+  () => testCaseDetails.value?.run_allure_metadata?.environment?.firmware_version_at_session_start
+)
+
+const openTestRun = async (runId: string) => {
+  if (!runId) return
+  emit('close')
+  await router.push({ path: '/cases', query: { run_id: runId } })
+}
 
 const tabs = computed(() => {
   const systemOut = testCaseDetails.value?.system_out
   const systemErr = testCaseDetails.value?.system_err
 
-  console.log('Computing tabs - systemOut:', !!systemOut, 'systemErr:', !!systemErr)
   const baseTabs = [{ id: 'overview', label: 'Overview' }]
 
   if (testCaseDetails.value?.result_format === 'allure') {
     baseTabs.push({ id: 'allure', label: 'Steps & Attachments' })
   }
 
-  baseTabs.push({ id: 'failure', label: 'Failure Details' }, { id: 'history', label: 'History' })
+  baseTabs.push(
+    { id: 'failure', label: isSkipped.value ? 'Skip Details' : 'Failure Details' },
+    { id: 'history', label: 'History' }
+  )
 
   // Add System Output tab if data exists
   if (systemOut) {
-    console.log('Adding System Output tab, length:', systemOut.length)
     baseTabs.push({ id: 'system-out', label: 'System Output' })
   }
 
   // Add System Error tab if data exists
   if (systemErr) {
-    console.log('Adding System Error tab, length:', systemErr.length)
     baseTabs.push({ id: 'system-err', label: 'System Error' })
   }
 
   // Always show metadata last
   baseTabs.push({ id: 'metadata', label: 'Metadata' })
 
-  console.log(
-    'Final tabs:',
-    baseTabs.map((t) => t.label)
-  )
   return baseTabs
 })
 
 const statusClass = computed(() => {
   return `status-${normalizeResultStatus(props.status || 'unknown')}`
 })
+
+const isSkipped = computed(() => normalizeResultStatus(props.status) === 'skipped')
+const displayMessage = computed(() =>
+  isSkipped.value
+    ? testCaseDetails.value?.skipped_message ||
+      props.skippedMessage ||
+      props.errorMessage ||
+      testCaseDetails.value?.error_message ||
+      ''
+    : props.errorMessage || testCaseDetails.value?.error_message || ''
+)
 
 // Convert ANSI codes to HTML for colored output
 const systemOutHtml = computed(() => {
@@ -374,34 +421,21 @@ const systemErrHtml = computed(() => {
 // Parse test steps from System Error output
 const testSteps = computed(() => {
   const systemErr = testCaseDetails.value?.system_err
-  if (!systemErr) {
-    console.log('[TestDetailsModal] No system_err available for test steps')
-    return []
-  }
+  if (!systemErr) return []
 
-  console.log('[TestDetailsModal] Parsing test steps from system_err, length:', systemErr.length)
   const steps: string[] = []
   const lines = systemErr.split('\n')
-
-  console.log('[TestDetailsModal] Sample of first 10 lines:')
-  lines.slice(0, 10).forEach((line: string, i: number) => {
-    console.log(`  Line ${i + 1}:`, line.substring(0, 100))
-  })
 
   for (const line of lines) {
     // Case-insensitive check for TPAPI and TEST_POINT_START
     const upperLine = line.toUpperCase()
     if (upperLine.includes('TPAPI') && upperLine.includes('TEST_POINT_START')) {
-      console.log('[TestDetailsModal] Found TEST_POINT_START line:', line.substring(0, 200))
-
       // Remove ANSI codes from the line FIRST before pattern matching
       // ANSI codes are embedded within the text itself (e.g., #x1B[92mTPAPI#x1B[0m)
       let cleanLine = line
       // eslint-disable-next-line no-control-regex
       cleanLine = cleanLine.replace(/\x1B\[[0-9;]*m/g, '')
       cleanLine = cleanLine.replace(/#x1B\[[0-9;]*m/g, '')
-
-      console.log('[TestDetailsModal] Cleaned line:', cleanLine.substring(0, 200))
 
       // Pattern to match log format: timestamp - module - line - TPAPI - TEST_POINT_START: message
       // Example: 2025-11-16 19:17:16 - testpoints_cloud - 197 - TPAPI - TEST_POINT_START: ▶️ Update the config.json
@@ -418,14 +452,9 @@ const testSteps = computed(() => {
         )
 
         if (stepName) {
-          console.log('[TestDetailsModal] Extracted step name:', stepName)
           steps.push(stepName)
-        } else {
-          console.log('[TestDetailsModal] Step name was empty after cleaning')
         }
       } else {
-        console.log('[TestDetailsModal] No match found for line, trying alternate patterns')
-
         // Try without colon
         match = cleanLine.match(/TPAPI\s*-\s*TEST_POINT_START\s+(.+)$/i)
         if (match && match[1]) {
@@ -436,7 +465,6 @@ const testSteps = computed(() => {
           )
 
           if (stepName) {
-            console.log('[TestDetailsModal] Extracted step name (no colon):', stepName)
             steps.push(stepName)
           }
         }
@@ -444,7 +472,6 @@ const testSteps = computed(() => {
     }
   }
 
-  console.log('[TestDetailsModal] Total test steps found:', steps.length)
   return steps
 })
 
@@ -461,29 +488,12 @@ const loadTestDetails = async () => {
   error.value = null
 
   try {
-    console.log('[TestDetailsModal] Loading details for test ID:', props.testId)
-    console.log('[TestDetailsModal] Test name from props:', props.testName)
-
     // Load full test case details (including system_out/system_err), flakiness, and history in parallel
     const [details, flakiness, history] = await Promise.all([
-      apiClient.getTestCase(props.testId).catch(() => null),
+      apiClient.getTestCase(props.testId),
       apiClient.getTestFlakiness(props.testId).catch(() => null),
       apiClient.getTestHistory(props.testId).catch(() => ({ runs: [] })),
     ])
-
-    console.log('[TestDetailsModal] Loaded details:', {
-      test_id: props.testId,
-      returned_id: details?.id,
-      name: details?.name,
-      class_name: details?.class_name,
-      suite_id: details?.suite_id,
-      run_id: details?.run_id,
-      run_name: details?.run_name,
-      suite_properties: details?.suite_properties ? details.suite_properties : null,
-      suite_properties_keys: details?.suite_properties
-        ? Object.keys(details.suite_properties)
-        : null,
-    })
 
     testCaseDetails.value = details
     flakinessData.value = flakiness
@@ -552,21 +562,13 @@ const convertToHttpsUrl = (str: string): string => {
 }
 
 const copyToClipboard = (text: string, label: string) => {
-  console.log('[TestDetailsModal] copyToClipboard called with:', {
-    label,
-    textLength: text?.length,
-  })
-  if (!text) {
-    console.warn('[TestDetailsModal] No text to copy')
-    return
-  }
+  if (!text) return
 
   // Check if Clipboard API is available
   if (navigator.clipboard && navigator.clipboard.writeText) {
     navigator.clipboard
       .writeText(text)
       .then(() => {
-        console.log(`[TestDetailsModal] ${label} copied to clipboard successfully`)
         alert(`${label} copied to clipboard!`)
       })
       .catch((err) => {
@@ -575,7 +577,6 @@ const copyToClipboard = (text: string, label: string) => {
       })
   } else {
     // Fallback for browsers/contexts where Clipboard API is not available
-    console.warn('[TestDetailsModal] Clipboard API not available, using fallback')
     fallbackCopyToClipboard(text, label)
   }
 }
@@ -593,7 +594,6 @@ const fallbackCopyToClipboard = (text: string, label: string) => {
   try {
     const successful = document.execCommand('copy')
     if (successful) {
-      console.log(`[TestDetailsModal] ${label} copied using fallback method`)
       alert(`${label} copied to clipboard!`)
     } else {
       console.error('[TestDetailsModal] Fallback copy failed')
@@ -609,21 +609,19 @@ const fallbackCopyToClipboard = (text: string, label: string) => {
 </script>
 
 <style scoped>
-.tabs-container {
-  display: flex;
-  flex-direction: column;
-  min-height: 500px;
-}
-
 .tabs-nav {
   display: flex;
+  flex-shrink: 0;
+  overflow-x: auto;
   border-bottom: 1px solid var(--border-color);
   gap: 0.5rem;
   padding: 0 1rem;
-  background: var(--bg-secondary);
+  background-color: var(--bg-primary);
 }
 
 .tab-button {
+  flex-shrink: 0;
+  white-space: nowrap;
   padding: 0.75rem 1.5rem;
   font-size: 0.875rem;
   font-weight: 500;
@@ -646,9 +644,6 @@ const fallbackCopyToClipboard = (text: string, label: string) => {
 }
 
 .tab-content {
-  flex: 1;
-  padding: 1.5rem;
-  overflow-y: auto;
   display: flex;
   flex-direction: column;
 }
@@ -805,21 +800,21 @@ const fallbackCopyToClipboard = (text: string, label: string) => {
   font-family: monospace;
 }
 
-.error-message-box {
+.result-message-box {
   padding: 1rem;
-  background: var(--bg-secondary);
-  border-left: 4px solid var(--error-color);
+  background: var(--test-status-bg);
+  border-left: 4px solid var(--test-status-color);
   border-radius: 0.25rem;
 }
 
-.error-message-box h4 {
+.result-message-box h4 {
   font-size: 0.875rem;
   font-weight: 600;
   color: var(--text-secondary);
   margin-bottom: 0.75rem;
 }
 
-.error-message-box pre {
+.result-message-box pre {
   font-family: monospace;
   font-size: 0.875rem;
   color: var(--text-primary);
@@ -966,6 +961,23 @@ const fallbackCopyToClipboard = (text: string, label: string) => {
 .history-table .run-id {
   font-family: monospace;
   color: var(--text-secondary);
+}
+
+.history-run-link {
+  border: 0;
+  padding: 0.25rem 0;
+  background: transparent;
+  color: var(--color-primary, #2563eb);
+  font: inherit;
+  text-decoration: underline;
+  text-underline-offset: 0.15em;
+  cursor: pointer;
+}
+
+.history-run-link:focus-visible {
+  outline: 2px solid var(--color-primary, #2563eb);
+  outline-offset: 2px;
+  border-radius: 0.125rem;
 }
 
 .metadata-section h3 {

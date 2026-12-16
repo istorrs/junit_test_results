@@ -28,6 +28,8 @@
             </button>
           </div>
 
+          <slot name="before-body" />
+
           <div class="modal-body">
             <slot />
           </div>

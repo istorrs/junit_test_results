@@ -55,15 +55,17 @@ export const useTestDataStore = defineStore('testData', () => {
     }
   }
 
-  async function fetchCases(filters = {}) {
+  async function fetchCases(filters = {}, signal?: AbortSignal) {
     startRequest()
     error.value = null
     try {
-      const response = await apiClient.getTestCases(filters)
-      cases.value = response.cases
+      const response = await apiClient.getTestCases(filters, signal)
+      if (!signal?.aborted) cases.value = response.cases
       return response
     } catch (e) {
-      error.value = e instanceof Error ? e.message : 'Failed to fetch test cases'
+      if (!signal?.aborted) {
+        error.value = e instanceof Error ? e.message : 'Failed to fetch test cases'
+      }
       throw e
     } finally {
       finishRequest()

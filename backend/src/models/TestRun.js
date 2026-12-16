@@ -46,6 +46,8 @@ const testRunSchema = new mongoose.Schema(
             type: mongoose.Schema.Types.ObjectId,
             ref: 'FileUpload'
         },
+        deletion_started_at: Date,
+        deletion_claim_id: String,
         source: {
             type: String,
             enum: ['manual_upload', 'ci_cd', 'api'],

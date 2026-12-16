@@ -49,7 +49,7 @@ const resolveTestDefinition = async (run, testCase) => {
     const definition = await TestDefinition.findOneAndUpdate(
         { identity_key: identity.identity_key },
         { $setOnInsert: identity },
-        { upsert: true, new: true, setDefaultsOnInsert: true }
+        { upsert: true, returnDocument: 'after', setDefaultsOnInsert: true }
     );
     return definition._id;
 };

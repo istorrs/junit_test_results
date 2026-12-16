@@ -1,5 +1,6 @@
 const express = require('express');
 const { DEFAULT_QUERY_LIMIT, MAX_QUERY_LIMIT } = require('../config/constants');
+const { apiRateLimiter } = require('../middleware/rateLimiter');
 const {
     buildReleaseMatch,
     getReleasePagination,
@@ -12,7 +13,7 @@ const TestRun = require('../models/TestRun');
  * GET /api/v1/releases
  * Get all unique releases/versions with summary statistics
  */
-router.get('/', async (req, res) => {
+router.get('/', apiRateLimiter, async (req, res, next) => {
     try {
         const { page, limit, skip } = getReleasePagination(
             req.query,
@@ -87,8 +88,7 @@ router.get('/', async (req, res) => {
             }
         });
     } catch (error) {
-        console.error('Error fetching releases:', error);
-        res.status(500).json({ error: 'Failed to fetch releases' });
+        next(error);
     }
 });
 
@@ -97,7 +97,7 @@ router.get('/', async (req, res) => {
  * Compare two releases in detail
  * Query params: release1, release2
  */
-router.get('/compare', async (req, res) => {
+router.get('/compare', apiRateLimiter, async (req, res, next) => {
     try {
         const { release1, release2, job_name: jobName } = req.query;
 
@@ -158,8 +158,7 @@ router.get('/compare', async (req, res) => {
 
         res.json({ success: true, data: comparison });
     } catch (error) {
-        console.error('Error comparing releases:', error);
-        res.status(500).json({ error: 'Failed to compare releases' });
+        next(error);
     }
 });
 
@@ -167,7 +166,7 @@ router.get('/compare', async (req, res) => {
  * GET /api/v1/releases/:tag/runs
  * Get all test runs for a specific release
  */
-router.get('/:tag/runs', async (req, res) => {
+router.get('/:tag/runs', apiRateLimiter, async (req, res, next) => {
     try {
         const { tag } = req.params;
         const { limit = DEFAULT_QUERY_LIMIT, skip = 0 } = req.query;
@@ -193,8 +192,7 @@ router.get('/:tag/runs', async (req, res) => {
             }
         });
     } catch (error) {
-        console.error('Error fetching release runs:', error);
-        res.status(500).json({ error: 'Failed to fetch release runs' });
+        next(error);
     }
 });
 

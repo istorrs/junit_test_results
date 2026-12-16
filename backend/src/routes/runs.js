@@ -1,4 +1,5 @@
 const express = require('express');
+const { randomUUID } = require('node:crypto');
 const router = express.Router();
 const mongoose = require('mongoose');
 const TestRun = require('../models/TestRun');
@@ -12,6 +13,9 @@ const { MAX_QUERY_LIMIT, DEFAULT_QUERY_LIMIT } = require('../config/constants');
 const { getRunSort, buildPassRateSortPipeline } = require('../services/runSorting');
 const { apiRateLimiter } = require('../middleware/rateLimiter');
 const { linkRuns } = require('../services/testDefinition');
+const { runOutcomes, parseOutcomes, runOutcomeClauses } = require('../services/outcomeQuery');
+const { HttpError } = require('../utils/httpError');
+const activeDeletions = new Set();
 
 // GET /api/v1/runs/projects - Get all unique job names (projects)
 router.get('/projects', async (req, res, next) => {
@@ -72,7 +76,19 @@ router.get('/', async (req, res, next) => {
             }
             additionalFilters.push({ $or: searchFilters });
         }
-        if (req.query.status === 'passed') {
+        if (req.query.outcomes !== undefined) {
+            const outcomes = parseOutcomes(req.query.outcomes, runOutcomes);
+            const match = req.query.outcome_match ?? 'any';
+            if (!outcomes || !['any', 'all'].includes(match)) {
+                return res.status(400).json({
+                    success: false,
+                    error: 'outcomes must contain passed, failed, skipped or error; outcome_match must be any or all'
+                });
+            }
+            const clauses = runOutcomeClauses(outcomes);
+            if (match === 'all') additionalFilters.push(...clauses);
+            else additionalFilters.push({ $or: clauses });
+        } else if (req.query.status === 'passed') {
             additionalFilters.push({ $expr: { $eq: ['$passed', '$total_tests'] } });
         } else if (req.query.status === 'failed') {
             additionalFilters.push({ $or: [{ failed: { $gt: 0 } }, { errors: { $gt: 0 } }] });
@@ -80,6 +96,18 @@ router.get('/', async (req, res, next) => {
             additionalFilters.push({
                 $expr: {
                     $and: [{ $gt: ['$passed', 0] }, { $lt: ['$passed', '$total_tests'] }]
+                }
+            });
+        }
+        if (req.query.no_passes === 'true') {
+            additionalFilters.push({
+                passed: 0,
+                total_tests: { $gt: 0 },
+                $expr: {
+                    $eq: [
+                        '$total_tests',
+                        { $add: ['failed', 'errors', 'skipped'].map(field => ({ $ifNull: [`$${field}`, 0] })) }
+                    ]
                 }
             });
         }
@@ -167,25 +195,60 @@ router.get('/:id', async (req, res, next) => {
 
 // DELETE /api/v1/runs/:id - Delete test run and all related data
 router.delete('/:id', apiRateLimiter, async (req, res, next) => {
+    const id = req.params.id.toLowerCase();
+    if (!mongoose.isValidObjectId(id)) return next(new HttpError(400, 'INVALID_RUN_ID', 'Invalid run ID'));
+    if (activeDeletions.has(id)) {
+        return next(new HttpError(409, 'RUN_DELETE_IN_PROGRESS', 'Test run deletion is already in progress'));
+    }
+    activeDeletions.add(id);
+    let claimId;
     try {
-        // Verify the test run exists
-        const run = await TestRun.findById(req.params.id);
+        const claim = randomUUID();
+        const now = new Date();
+        const claimedRun = await TestRun.findOneAndUpdate({
+            _id: id,
+            $or: [
+                { deletion_started_at: null },
+                { deletion_claim_id: { $exists: true }, deletion_started_at: { $lt: new Date(now.getTime() - 60000) } }
+            ]
+        }, { $set: { deletion_started_at: now, deletion_claim_id: claim } });
+        if (claimedRun) claimId = claim;
+        const run = claimedRun || await TestRun.findById(id);
         if (!run) {
-            return res.status(404).json({
-                success: false,
-                error: 'Test run not found'
-            });
+            throw new HttpError(404, 'RUN_NOT_FOUND', 'Test run not found');
+        }
+        if (!claimId && (!run.deletion_started_at || run.deletion_claim_id)) {
+            throw new HttpError(409, 'RUN_DELETE_IN_PROGRESS', 'Test run deletion is already in progress');
         }
 
-        // Delete all related data (no transaction needed for standalone MongoDB)
-        const runObjectId = new mongoose.Types.ObjectId(req.params.id);
-        // Remove any pre-consolidation execution rows along with the authoritative cases.
-        await TestResult.deleteMany({ run_id: runObjectId });
-        await AllureAttachment.deleteMany({ run_id: runObjectId });
-        await TestCase.deleteMany({ run_id: runObjectId });
-        await TestSuite.deleteMany({ run_id: runObjectId });
-        await FileUpload.deleteMany({ run_id: runObjectId });
-        await TestRun.findByIdAndDelete(req.params.id);
+        const relatedUploads = [{ run_id: run._id }];
+        if (run.file_upload_id) relatedUploads.push({ _id: run.file_upload_id, run_id: null });
+        if (await FileUpload.exists({ $or: relatedUploads, status: { $in: ['processing', 'cleanup_pending'] } })) {
+            throw new HttpError(409, 'RUN_UPLOAD_INCOMPLETE', 'An upload is still processing or awaiting cleanup. Retry deletion after it finishes.');
+        }
+        if (claimId) {
+            const update = await TestRun.updateOne(
+                { _id: id, deletion_claim_id: claimId },
+                { $unset: { deletion_claim_id: '' } }
+            );
+            if (!update.matchedCount) {
+                throw new HttpError(409, 'RUN_DELETE_IN_PROGRESS', 'The deletion claim expired. Retry the request.');
+            }
+            claimId = undefined;
+        }
+
+        // Keep the marked run until the last step so retries have a recovery anchor.
+        try {
+            const filter = { run_id: run._id };
+            await TestResult.deleteMany(filter);
+            await AllureAttachment.deleteMany(filter);
+            await TestCase.deleteMany(filter);
+            await TestSuite.deleteMany(filter);
+            await FileUpload.deleteMany({ $or: relatedUploads });
+            await TestRun.findByIdAndDelete(id);
+        } catch (error) {
+            throw new HttpError(500, 'RUN_DELETE_INCOMPLETE', 'Deletion did not finish. Retry deletion for this run.', { cause: error });
+        }
 
         res.json({
             success: true,
@@ -195,7 +258,21 @@ router.delete('/:id', apiRateLimiter, async (req, res, next) => {
             }
         });
     } catch (error) {
+        if (claimId) {
+            try {
+                // Only release a claim owned by this request. Cleanup already in
+                // progress has no claim, and retains its deletion marker for retry.
+                await TestRun.updateOne(
+                    { _id: id, deletion_claim_id: claimId },
+                    { $unset: { deletion_started_at: '', deletion_claim_id: '' } }
+                );
+            } catch (releaseError) {
+                logger.error('Could not release run deletion claim', { run_id: id, error: releaseError.message });
+            }
+        }
         next(error);
+    } finally {
+        activeDeletions.delete(id);
     }
 });
 
@@ -395,7 +472,8 @@ router.patch('/batch', async (req, res, next) => {
         // Update all runs
         const result = await TestRun.updateMany(
             { _id: { $in: objectIds } },
-            [{ $set: persistedFields }]
+            [{ $set: persistedFields }],
+            { updatePipeline: true }
         );
         // Project is part of the definition identity. Keep existing executions
         // consistent with the new project before returning success.

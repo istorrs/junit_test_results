@@ -28,6 +28,7 @@ services:
         build: ./backend
         container_name: junit-backend
         restart: unless-stopped
+        stop_grace_period: 35s
         environment:
             NODE_ENV: production
             PORT: 5000
@@ -37,6 +38,9 @@ services:
             ALLOWED_ORIGINS: ${ALLOWED_ORIGINS:-http://localhost,http://127.0.0.1}
             MAX_FILE_SIZE: ${MAX_FILE_SIZE:-52428800}
             MAX_FILES: ${MAX_FILES:-20}
+            ALLURE_MAX_ENTRIES: ${ALLURE_MAX_ENTRIES:-50000}
+            ALLURE_MAX_EXPANDED_BYTES: ${ALLURE_MAX_EXPANDED_BYTES:-262144000}
+            ALLURE_MAX_ENTRY_BYTES: ${ALLURE_MAX_ENTRY_BYTES:-15728640}
             LOG_LEVEL: ${LOG_LEVEL:-info}
         ports:
             - '5000:5000'
@@ -54,7 +58,7 @@ services:
                     'CMD',
                     'node',
                     '-e',
-                    "require('http').get('http://localhost:5000/health', (r) => {process.exit(r.statusCode === 200 ? 0 : 1)})"
+                    "require('http').get('http://localhost:5000/ready', (r) => {process.exit(r.statusCode === 200 ? 0 : 1)})"
                 ]
             interval: 30s
             timeout: 3s

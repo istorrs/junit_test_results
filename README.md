@@ -95,7 +95,7 @@ App (Vue 3 SPA)
 ### Prerequisites
 
 - Ubuntu 24.04 (or similar Linux distribution)
-- Node.js 20 LTS
+- Node.js 20.19 or newer
 - MongoDB 7.0
 - Root or sudo access
 - Internet connection
@@ -477,7 +477,7 @@ pm2 status
 - **Node.js 20 LTS** - JavaScript runtime
 - **Express.js 4.x** - Web framework
 - **MongoDB 7.0** - Document database
-- **Mongoose 8.x** - MongoDB ODM
+- **Mongoose 9.x** - MongoDB ODM
 - **PM2** - Process manager
 
 ### Infrastructure

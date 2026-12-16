@@ -55,7 +55,17 @@ curl --fail-with-body http://your-server:5000/api/v1/upload \
 
 The importer preserves nested steps, step/test attachments, setup and teardown fixtures, descriptions, parameters, links, Allure labels, executor data, environment properties, and categories. Allure `broken` maps to dashboard status `error`; `unknown` and missing fixture outcomes remain `unknown` and are not presented as errors. Referenced attachment files must be included in the ZIP to be downloadable. Archives must contain at least one `*-result.json` file.
 
-Default limits are 50 MiB compressed (`MAX_FILE_SIZE`), 10,000 archive entries, 250 MiB expanded, and 15 MiB per entry. A repeated byte-identical archive is treated as a duplicate.
+The upload defaults to a 50 MiB compressed limit (`MAX_FILE_SIZE`). Allure ZIPs also have these limits:
+
+| Backend environment variable |                                     Default |
+| ---------------------------- | ------------------------------------------: |
+| `ALLURE_MAX_ENTRIES`         | 50,000 entries, including directory entries |
+| `ALLURE_MAX_EXPANDED_BYTES`  |  262144000 bytes (250 MiB) across all files |
+| `ALLURE_MAX_ENTRY_BYTES`     |            15728640 bytes (15 MiB) per file |
+
+Use positive integers in the backend environment or Compose `.env`. The per-file limit can be lowered and is capped at 15 MiB to leave room for MongoDB document metadata. Recreate the backend container after changing these settings in Compose. An Allure archive that exceeds one of these limits returns HTTP 413 with the reason in the response and backend console. Batch uploads report the rejection in the affected file's result.
+
+A repeated byte-identical archive is treated as a duplicate.
 
 #### Success response (201)
 
@@ -94,18 +104,25 @@ If the exact same XML or ZIP content is uploaded again in the same CI/release sc
 #### Error responses
 
 ```json
-{ "success": false, "error": "No file uploaded" }
+{ "success": false, "error": "No file uploaded", "code": "MISSING_UPLOAD", "request_id": "..." }
 ```
 
 ```json
-{ "success": false, "error": "Only JUnit XML and Allure ZIP files are allowed" }
+{
+    "success": false,
+    "error": "Only JUnit XML and Allure ZIP files are allowed",
+    "code": "UNSUPPORTED_UPLOAD_TYPE",
+    "request_id": "..."
+}
 ```
 
 ### Upload multiple files at once
 
 **Endpoint:** `POST /api/v1/upload/batch`
 
-The file field is `files` (repeated, up to `MAX_FILES`, default 20). A batch may contain JUnit `.xml` files, Allure `.zip` archives, or both; the format is inferred per file from its extension. `ci_metadata`/`release_tag`/`release_version` apply to every file in the batch.
+The file field is `files` (repeated, up to `MAX_FILES`, default 20). A batch may contain JUnit `.xml` files, Allure `.zip` archives, or both. The format is inferred per file from its extension. `ci_metadata`/`release_tag`/`release_version` apply to every file in the batch. Invalid shared metadata rejects the request before import.
+
+HTTP 201 means every file succeeded. HTTP 207 means some files succeeded. When every file fails, the response uses a 4xx or 5xx status and `success: false`. Each rejected result has an `error` message, a machine-readable `code`, and its own HTTP `status`. Inspect `data.failed` on any batch response, including HTTP 207. Multipart size and count violations can reject the whole request before per-file processing.
 
 ```bash
 curl -X POST http://your-server:5000/api/v1/upload/batch \
@@ -290,8 +307,16 @@ upload_results:
 ## Troubleshooting
 
 - **CORS errors**: the frontend origin must be listed in `ALLOWED_ORIGINS` (backend `.env`).
-- **413 / upload too large**: raise `MAX_FILE_SIZE` (backend `.env`, bytes) and `client_max_body_size` in `nginx.conf` if fronted by Nginx.
+- **413 / upload too large**: check the response or backend console for the specific limit. For the compressed request, check `MAX_FILE_SIZE` (bytes) and Nginx's `client_max_body_size`. For Allure ZIP contents, check the `ALLURE_MAX_*` settings above.
 - **400 file-type error**: JUnit filenames must end in `.xml`; Allure archives must end in `.zip`.
 - **Allure archive contains no result JSON files**: zip the contents of `allure-results`, not `allure-report`.
 - **Attachment link is unavailable**: ensure the referenced `*-attachment.*` payload was present when the ZIP was created.
 - **A retry returns the same run**: this is expected—an identical file uploaded in the same CI/release scope returns the original `run_id`.
+
+### Diagnostics and recovery
+
+- `X-Request-ID` correlates an API response with the backend's JSON console logs. Errors sent through the central handler also include `request_id` and `code` in the response. Unexpected errors keep internal details in the logs.
+- `/health` probes the HTTP process. `/ready` also checks MongoDB and returns 503 when it cannot serve requests. The backend drains active HTTP requests for up to 30 seconds on shutdown.
+- File logs retain the current file and one rotated file per level, rotating at 5 MiB. PM2 workers write separate files, including during reloads, and the log API combines them with the existing log files. Worker files that have been idle for seven days are pruned. If file logging fails, console logging continues.
+- If a run deletion returns `RUN_DELETE_INCOMPLETE`, retry the same DELETE. The run remains marked until cleanup completes. New imports cannot join a run marked for deletion.
+- If a log reports `Upload cleanup must be resumed`, take all backend writers offline before resuming cleanup for the logged `file_upload_id`. With MongoDB still running, use `docker compose run --rm --no-deps backend node scripts/resume-upload-cleanup.js UPLOAD_ID`. For a `processing` upload, pass `--abandoned-processing` only after confirming its importer has stopped. Then bring the backend back online and retry the original upload.

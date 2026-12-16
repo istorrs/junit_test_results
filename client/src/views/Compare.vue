@@ -6,7 +6,19 @@
     </div>
 
     <!-- Run Selector -->
-    <Card title="Select Test Runs to Compare">
+    <ResultsToolbar
+      ref="resultsToolbar"
+      v-model:expanded="selectionOpen"
+      label="run selection"
+      button-label="Change runs"
+    >
+      <template #summary>
+        <template v-if="comparison && comparedRuns">
+          <span :title="comparedRuns[0]">Baseline: {{ comparedRuns[0] }}</span>
+          <span :title="comparedRuns[1]">Current: {{ comparedRuns[1] }}</span>
+        </template>
+        <span v-else>Select two test runs</span>
+      </template>
       <div class="run-selector">
         <div class="selector-group">
           <label for="run1">Test Run 1 (Baseline)</label>
@@ -18,6 +30,7 @@
             search-placeholder="Search runs by name, project, or branch..."
             :reload-key="store.globalProjectFilter"
             :load-options="loadRunOptions"
+            @selection-change="runLabel1 = $event?.label || ''"
           />
         </div>
 
@@ -31,6 +44,7 @@
             search-placeholder="Search runs by name, project, or branch..."
             :reload-key="store.globalProjectFilter"
             :load-options="loadRunOptions"
+            @selection-change="runLabel2 = $event?.label || ''"
           />
         </div>
 
@@ -38,7 +52,10 @@
           {{ loading ? 'Comparing...' : 'Compare' }}
         </button>
       </div>
-    </Card>
+      <template v-if="comparison" #navigation>
+        <ResultsTabs v-model="activeTab" :tabs="resultTabs" label="Comparison results" />
+      </template>
+    </ResultsToolbar>
 
     <!-- Loading State -->
     <div v-if="loading" class="loading-state">
@@ -146,21 +163,7 @@
 
       <!-- Detailed Tabs -->
       <Card>
-        <div class="tabs" role="tablist" aria-label="Comparison result categories">
-          <button
-            v-for="tab in tabs"
-            :key="tab.id"
-            class="tab"
-            :class="{ active: activeTab === tab.id }"
-            role="tab"
-            :aria-selected="activeTab === tab.id"
-            @click="activeTab = tab.id"
-          >
-            {{ tab.label }} ({{ getTabCount(tab.id) }})
-          </button>
-        </div>
-
-        <div class="tab-content">
+        <div ref="tabContent" class="tab-content">
           <!-- New Failures -->
           <div v-if="activeTab === 'new-failures'" class="test-list">
             <div v-if="comparison.details.new_failures.length === 0" class="empty-state">
@@ -371,7 +374,9 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, watch } from 'vue'
+import { ref, computed, nextTick, watch } from 'vue'
+import ResultsToolbar from '../components/shared/ResultsToolbar.vue'
+import ResultsTabs from '../components/shared/ResultsTabs.vue'
 import Card from '../components/shared/Card.vue'
 import TestDetailsModal from '../components/modals/TestDetailsModal.vue'
 import AsyncEntitySelect, {
@@ -382,6 +387,12 @@ import { useTestDataStore } from '../stores/testData'
 import { normalizeResultStatus } from '../utils/statusColors'
 
 const store = useTestDataStore()
+const selectionOpen = ref(true)
+const runLabel1 = ref('')
+const runLabel2 = ref('')
+const comparedRuns = ref<[string, string]>()
+const resultsToolbar = ref<InstanceType<typeof ResultsToolbar>>()
+const tabContent = ref<HTMLElement>()
 const selectedRun1 = ref<string>('')
 const selectedRun2 = ref<string>('')
 const comparison = ref<RunComparisonResponse | null>(null)
@@ -399,6 +410,15 @@ const tabs = [
   { id: 'new-tests', label: 'New Tests' },
   { id: 'removed-tests', label: 'Removed Tests' },
 ]
+
+const resultTabs = computed(() =>
+  tabs.map((tab) => ({ ...tab, label: `${tab.label} (${getTabCount(tab.id)})` }))
+)
+
+watch(activeTab, async () => {
+  await nextTick()
+  resultsToolbar.value?.reveal(tabContent.value)
+})
 
 const canCompare = computed(() => {
   return selectedRun1.value && selectedRun2.value && selectedRun1.value !== selectedRun2.value
@@ -461,10 +481,13 @@ const compareRuns = async () => {
   loading.value = true
   error.value = ''
   comparison.value = null
+  const names: [string, string] = [runLabel1.value, runLabel2.value]
 
   try {
     const result = await apiClient.compareRuns(selectedRun1.value, selectedRun2.value)
+    comparedRuns.value = names
     comparison.value = result
+    selectionOpen.value = false
   } catch (err) {
     error.value = err instanceof Error ? err.message : 'Failed to compare test runs'
     console.error('Error comparing runs:', err)
@@ -500,6 +523,7 @@ watch(
     selectedRun1.value = ''
     selectedRun2.value = ''
     comparison.value = null
+    selectionOpen.value = true
   }
 )
 </script>
@@ -669,34 +693,6 @@ watch(
   margin-top: 0.25rem;
 }
 
-.tabs {
-  display: flex;
-  gap: 0.5rem;
-  border-bottom: 2px solid var(--border-color);
-  margin-bottom: 1.5rem;
-}
-
-.tab {
-  padding: 0.75rem 1.5rem;
-  background: none;
-  border: none;
-  border-bottom: 2px solid transparent;
-  color: var(--text-secondary);
-  font-weight: 500;
-  cursor: pointer;
-  transition: all 0.2s;
-  margin-bottom: -2px;
-}
-
-.tab:hover {
-  color: var(--text-primary);
-}
-
-.tab.active {
-  color: var(--primary-color);
-  border-bottom-color: var(--primary-color);
-}
-
 .test-list {
   display: flex;
   flex-direction: column;
@@ -808,14 +804,6 @@ watch(
   .run-select {
     width: 100%;
     min-width: 0;
-  }
-
-  .tabs {
-    overflow-x: auto;
-  }
-
-  .tab {
-    flex: 0 0 auto;
   }
 }
 

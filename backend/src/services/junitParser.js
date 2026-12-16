@@ -9,8 +9,10 @@ const {
     hasCiBuildIdentity
 } = require('./uploadIdentity');
 const { calculateRunStats } = require('./runStats');
-const { rollbackUpload } = require('./uploadRollback');
+const { rollbackFailedUpload } = require('./uploadRollback');
+const { getDuplicateRun, linkUploadToRun } = require('./runWrites');
 const logger = require('../utils/logger');
+const { HttpError } = require('../utils/httpError');
 const { resolveTestDefinition } = require('./testDefinition');
 
 /**
@@ -89,7 +91,14 @@ const parseJUnitXML = async (
             trim: true
         });
 
-        const result = await parser.parseStringPromise(xmlContent);
+        let result;
+        try {
+            result = await parser.parseStringPromise(xmlContent);
+        } catch (error) {
+            throw new HttpError(422, 'INVALID_JUNIT_XML', 'JUnit XML could not be parsed', { cause: error });
+        }
+        let testsuites = result?.testsuites || result?.testsuite;
+        if (!testsuites) throw new HttpError(422, 'INVALID_JUNIT_XML', 'Expected a JUnit testsuite or testsuites element');
 
         // Scope idempotency to the originating build/release so identical test output from
         // different executions is retained as distinct history.
@@ -114,16 +123,10 @@ const parseJUnitXML = async (
                 scope
             });
 
-            const existingRun = await TestRun.findById(existingUpload.run_id);
-            if (existingRun && (releaseMetadata.release_tag || releaseMetadata.release_version)) {
-                if (releaseMetadata.release_tag) {
-                    existingRun.release_tag = releaseMetadata.release_tag;
-                }
-                if (releaseMetadata.release_version) {
-                    existingRun.release_version = releaseMetadata.release_version;
-                }
-                await existingRun.save();
-            }
+            const existingRun = await getDuplicateRun(existingUpload.run_id, {
+                ...(releaseMetadata.release_tag && { release_tag: releaseMetadata.release_tag }),
+                ...(releaseMetadata.release_version && { release_version: releaseMetadata.release_version })
+            });
 
             return {
                 success: true,
@@ -154,12 +157,6 @@ const parseJUnitXML = async (
             status: 'processing',
             uploader: uploaderInfo
         });
-
-        // Parse test data
-        let testsuites = result.testsuites || result.testsuite;
-        if (!testsuites) {
-            throw new Error('Invalid JUnit XML format');
-        }
 
         // Handle both <testsuites> and <testsuite> root elements
         if (!Array.isArray(testsuites)) {
@@ -195,6 +192,9 @@ const parseJUnitXML = async (
 
             if (timestampValue) {
                 timestamp = new Date(timestampValue);
+                if (Number.isNaN(timestamp.getTime())) {
+                    throw new HttpError(422, 'INVALID_JUNIT_XML', 'JUnit suite timestamp is invalid');
+                }
                 const _timestampSource = 'junit_xml';
                 logger.info('Using JUnit XML timestamp', {
                     xml_timestamp: timestampValue,
@@ -220,9 +220,6 @@ const parseJUnitXML = async (
             testRun = await TestRun.findOne(buildCiRunQuery(ciMetadata));
 
             if (testRun) {
-                await TestRun.findByIdAndUpdate(testRun._id, {
-                    $addToSet: { result_formats: 'junit' }
-                });
                 logger.info('Found existing test run - adding XML to it', {
                     run_id: testRun._id,
                     job_name: ciMetadata.job_name,
@@ -289,10 +286,10 @@ const parseJUnitXML = async (
             });
         }
 
-        await FileUpload.findByIdAndUpdate(fileUpload._id, {
-            run_id: testRun._id,
-            created_run: createdRun
-        });
+        await linkUploadToRun(fileUpload, testRun, createdRun);
+        if (!createdRun) {
+            await TestRun.findByIdAndUpdate(testRun._id, { $addToSet: { result_formats: 'junit' } });
+        }
 
         // Process all test suites from this XML
         for (const suiteElement of testsuites) {
@@ -308,14 +305,12 @@ const parseJUnitXML = async (
         }
 
         // Update file upload status
+        const stats = await calculateRunStats(testRun._id);
+        await TestRun.findByIdAndUpdate(testRun._id, stats);
         await FileUpload.findByIdAndUpdate(fileUpload._id, {
             status: 'completed',
             run_id: testRun._id
         });
-
-        // Calculate statistics from actual test cases and update the test run
-        const stats = await calculateRunStats(testRun._id);
-        await TestRun.findByIdAndUpdate(testRun._id, stats);
 
         logger.info('JUnit XML parsed successfully', { run_id: testRun._id, stats });
 
@@ -326,25 +321,14 @@ const parseJUnitXML = async (
             stats
         };
     } catch (error) {
-        logger.error('Error parsing JUnit XML', { error: error.message });
-
         if (fileUpload) {
-            try {
-                await rollbackUpload({
-                    fileUploadId: fileUpload._id,
-                    runId: testRun?._id,
-                    createdRun,
-                    errorMessage: error.message
-                });
-            } catch (rollbackError) {
-                logger.error('Failed to roll back partial JUnit upload', {
-                    file_upload_id: fileUpload._id,
-                    original_error: error.message,
-                    rollback_error: rollbackError.message
-                });
-            }
+            await rollbackFailedUpload({
+                fileUploadId: fileUpload._id,
+                runId: testRun?._id,
+                createdRun,
+                errorMessage: error.message
+            }, error);
         }
-
         throw error;
     }
 };
@@ -353,6 +337,9 @@ const processTestSuite = async (suiteData, testRun, fileUploadId, testRunTimesta
     const runId = testRun._id;
     // Determine suite timestamp: use suite's own timestamp if available, otherwise use test run timestamp
     const suiteTimestamp = suiteData.timestamp ? new Date(suiteData.timestamp) : testRunTimestamp;
+    if (Number.isNaN(suiteTimestamp.getTime())) {
+        throw new HttpError(422, 'INVALID_JUNIT_XML', 'JUnit suite timestamp is invalid');
+    }
 
     // Extract properties from suite element
     const suiteProperties = extractProperties(suiteData);

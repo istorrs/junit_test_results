@@ -1,9 +1,14 @@
 <template>
-  <div class="test-runs">
+  <div class="test-runs list-page">
     <div class="page-header">
       <h1>Test Runs</h1>
       <div class="header-actions">
-        <Button v-if="selectedRuns.size > 0" variant="danger" @click="deleteSelectedRuns">
+        <Button
+          v-if="selectedRuns.size > 0"
+          variant="danger"
+          :disabled="store.loading"
+          @click="openDeleteDialog"
+        >
           Delete {{ selectedRuns.size }} Run{{ selectedRuns.size > 1 ? 's' : '' }}
         </Button>
         <Button v-if="selectedRuns.size > 0" variant="primary" @click="openReleaseTagModal">
@@ -17,6 +22,14 @@
       </div>
     </div>
 
+    <div
+      v-if="deleteFeedback"
+      :class="deleteFeedback.error ? 'load-error' : 'delete-success'"
+      :role="deleteFeedback.error ? 'alert' : 'status'"
+    >
+      {{ deleteFeedback.message }}
+    </div>
+
     <div v-if="loadError" class="load-error" role="alert">
       <span>{{ loadError }}</span>
       <Button size="sm" variant="secondary" @click="loadData(1)">Try again</Button>
@@ -28,6 +41,8 @@
       :loading="store.loading"
       :paginate="false"
       :manual-sort="true"
+      scroll-rows
+      :filters-active="hasActiveFilters"
       :sort-key="sortBy"
       :sort-order="sortOrder"
       :row-clickable="true"
@@ -47,14 +62,9 @@
             />
           </div>
 
-          <div class="filter-group">
-            <label for="runs-status">Status</label>
-            <select id="runs-status" v-model="selectedStatus" class="filter-select">
-              <option value="">Any status</option>
-              <option value="passed">Passed</option>
-              <option value="failed">Failed</option>
-              <option value="mixed">Mixed</option>
-            </select>
+          <div class="filter-group outcome-filter-group">
+            <span class="filter-label">Outcomes</span>
+            <OutcomeFilter v-model="outcomeSelection" :options="outcomeOptions" allow-all />
           </div>
 
           <div class="filter-group">
@@ -101,15 +111,24 @@
       <template #cell-name="{ row }">
         <div class="run-name">
           <strong>{{ (row as any).name || `Run ${(row as any).id?.slice(0, 8)}` }}</strong>
-          <div v-if="(row as any).ci_metadata" class="run-meta">
-            <span v-if="(row as any).ci_metadata.job_name" class="meta-tag">
-              {{ (row as any).ci_metadata.job_name }}
+          <div class="run-meta">
+            <span v-if="(row as TestRun).ci_metadata?.job_name" class="meta-tag">
+              {{ (row as TestRun).ci_metadata?.job_name }}
             </span>
-            <span v-if="(row as any).ci_metadata.branch" class="meta-tag branch">
-              🌿 {{ (row as any).ci_metadata.branch }}
+            <span v-if="(row as TestRun).ci_metadata?.branch" class="meta-tag branch">
+              🌿 {{ (row as TestRun).ci_metadata?.branch }}
             </span>
-            <span v-if="(row as any).ci_metadata.build_number" class="meta-tag build">
-              #{{ (row as any).ci_metadata.build_number }}
+            <span v-if="(row as TestRun).ci_metadata?.build_number" class="meta-tag build">
+              #{{ (row as TestRun).ci_metadata?.build_number }}
+            </span>
+            <span
+              v-if="
+                (row as TestRun).allure_metadata?.environment?.firmware_version_at_session_start
+              "
+              class="meta-tag"
+            >
+              Firmware
+              {{ (row as TestRun).allure_metadata?.environment?.firmware_version_at_session_start }}
             </span>
           </div>
         </div>
@@ -162,6 +181,30 @@
       @limit-change="handleLimitChange"
     />
 
+    <Modal
+      :open="pendingDelete.length > 0"
+      :title="`Delete ${pendingDelete.length} test ${pendingDelete.length === 1 ? 'run' : 'runs'}?`"
+      :close-on-overlay="false"
+      hide-close
+      @close="closeDeleteDialog"
+    >
+      <p>
+        Deleting these runs also deletes their test cases, suites, and associated uploads. This
+        action cannot be undone.
+      </p>
+      <ul class="delete-run-list">
+        <li v-for="run in pendingDelete" :key="run.id">{{ run.name || run.id }}</li>
+      </ul>
+      <template #footer>
+        <Button variant="secondary" :disabled="deletingRuns" @click="closeDeleteDialog">
+          Cancel
+        </Button>
+        <Button variant="danger" :loading="deletingRuns" @click="deleteSelectedRuns">
+          {{ deletingRuns ? 'Deleting…' : 'Delete permanently' }}
+        </Button>
+      </template>
+    </Modal>
+
     <ReleaseTagModal
       :open="showReleaseModal"
       :run-ids="Array.from(selectedRuns)"
@@ -187,7 +230,10 @@ import type { Pagination, RunFilters, TestRun } from '../api/client'
 import { apiClient } from '../api/client'
 import Button from '../components/shared/Button.vue'
 import DataTable from '../components/shared/DataTable.vue'
+import Modal from '../components/shared/Modal.vue'
 import SearchInput from '../components/shared/SearchInput.vue'
+import OutcomeFilter from '../components/shared/OutcomeFilter.vue'
+import { useOutcomeFilter } from '../composables/useOutcomeFilter'
 import PaginationControls from '../components/shared/PaginationControls.vue'
 import ReleaseTagModal from '../components/modals/ReleaseTagModal.vue'
 import ProjectAssignmentModal from '../components/modals/ProjectAssignmentModal.vue'
@@ -196,10 +242,20 @@ const router = useRouter()
 const store = useTestDataStore()
 
 const searchQuery = ref('')
-const selectedStatus = ref('')
+const {
+  selection: outcomeSelection,
+  options: outcomeOptions,
+  outcomes,
+  match: outcomeMatch,
+  noPasses,
+  clear: clearOutcomes,
+} = useOutcomeFilter(true)
 const dateFrom = ref('')
 const dateTo = ref('')
 const selectedRuns = ref<Set<string>>(new Set())
+const pendingDelete = ref<TestRun[]>([])
+const deletingRuns = ref(false)
+const deleteFeedback = ref<{ message: string; error: boolean }>()
 const showReleaseModal = ref(false)
 const showProjectModal = ref(false)
 const selectAllCheckbox = ref<HTMLInputElement | null>(null)
@@ -210,7 +266,7 @@ const sortOrder = ref<NonNullable<RunFilters['sort_order']>>('desc')
 let filterTimer: ReturnType<typeof setTimeout> | undefined
 
 const columns = [
-  { key: 'select', label: '', sortable: false },
+  { key: 'select', label: '', sortable: false, rowClickable: false },
   { key: 'name', label: 'Run Name', sortable: true },
   { key: 'timestamp', label: 'Date', sortable: true },
   { key: 'total_tests', label: 'Total Tests', sortable: true },
@@ -222,7 +278,7 @@ const getRunRowLabel = (row: Record<string, unknown>) =>
   `Open test run ${String(row.name || 'Unnamed Run')}`
 
 const hasActiveFilters = computed(() => {
-  return !!(searchQuery.value || selectedStatus.value || dateFrom.value || dateTo.value)
+  return !!(searchQuery.value || outcomes.value || noPasses.value || dateFrom.value || dateTo.value)
 })
 
 const calculateSuccessRate = (run: TestRun): number => {
@@ -239,7 +295,7 @@ const getSuccessRateClass = (rate: number): string => {
 
 const clearFilters = () => {
   searchQuery.value = ''
-  selectedStatus.value = ''
+  clearOutcomes()
   dateFrom.value = ''
   dateTo.value = ''
 }
@@ -317,37 +373,43 @@ const handleProjectAssigned = async () => {
   await Promise.all([store.fetchProjects(), loadData()])
 }
 
+const openDeleteDialog = () => {
+  deleteFeedback.value = undefined
+  pendingDelete.value = store.runs.filter((run) => selectedRuns.value.has(run.id))
+}
+
+const closeDeleteDialog = () => {
+  if (!deletingRuns.value) pendingDelete.value = []
+}
+
 const deleteSelectedRuns = async () => {
-  const count = selectedRuns.value.size
-  const runText = count === 1 ? 'run' : 'runs'
-
-  const confirmed = confirm(
-    `Are you sure you want to delete ${count} test ${runText}?\n\n` +
-      'This will permanently delete:\n' +
-      '- Test run records\n' +
-      '- All test cases and results\n' +
-      '- All test suites\n' +
-      '- Associated file uploads\n\n' +
-      'This action cannot be undone.'
-  )
-
-  if (!confirmed) {
-    return
+  if (deletingRuns.value || !pendingDelete.value.length) return
+  deletingRuns.value = true
+  const runs = pendingDelete.value
+  const remaining = new Set(selectedRuns.value)
+  let deleted = 0
+  let firstError = ''
+  for (const run of runs) {
+    try {
+      await apiClient.deleteRun(run.id)
+      remaining.delete(run.id)
+      deleted++
+    } catch (error) {
+      firstError ||= error instanceof Error ? error.message : 'Unknown error'
+    }
   }
-
-  try {
-    const runIds = Array.from(selectedRuns.value)
-    const deletePromises = runIds.map((runId) => apiClient.deleteRun(runId))
-
-    await Promise.all(deletePromises)
-
-    clearSelection()
-    await loadData()
-
-    alert(`Successfully deleted ${count} test ${runText}`)
-  } catch (error) {
-    console.error('Failed to delete test runs:', error)
-    alert(`Failed to delete test runs: ${error instanceof Error ? error.message : 'Unknown error'}`)
+  selectedRuns.value = remaining
+  await loadData()
+  const lastPage = Math.max(1, pagination.value.pages)
+  if (!loadError.value && pagination.value.page > lastPage) await loadData(lastPage)
+  pendingDelete.value = []
+  deletingRuns.value = false
+  const failed = runs.length - deleted
+  deleteFeedback.value = {
+    error: failed > 0,
+    message: failed
+      ? `Deleted ${deleted} of ${runs.length} test runs. ${failed} could not be deleted. ${firstError}`
+      : `Deleted ${deleted} test ${deleted === 1 ? 'run' : 'runs'}.`,
   }
 }
 
@@ -364,9 +426,11 @@ const loadData = async (page = pagination.value.page) => {
       filters.job_name = store.globalProjectFilter
     }
     if (searchQuery.value.trim()) filters.search = searchQuery.value.trim()
-    if (selectedStatus.value) {
-      filters.status = selectedStatus.value as RunFilters['status']
+    if (outcomes.value) {
+      filters.outcomes = outcomes.value
+      filters.outcome_match = outcomeMatch.value
     }
+    if (noPasses.value) filters.no_passes = true
     if (dateFrom.value) filters.from_date = dateFrom.value
     if (dateTo.value) filters.to_date = dateTo.value
 
@@ -396,7 +460,7 @@ const handleSortChange = (sort: { key: string; order: 'asc' | 'desc' }) => {
   loadData(1)
 }
 
-watch([searchQuery, selectedStatus, dateFrom, dateTo], () => {
+watch([searchQuery, outcomes, outcomeMatch, noPasses, dateFrom, dateTo], () => {
   clearSelection()
   clearTimeout(filterTimer)
   filterTimer = setTimeout(() => loadData(1), 300)
@@ -463,6 +527,19 @@ h1 {
   border-radius: 0.5rem;
 }
 
+.delete-success {
+  margin-bottom: 0.75rem;
+  padding: 0.5rem 0.75rem;
+  color: var(--success-color);
+  background: var(--success-bg);
+  border-radius: 0.5rem;
+}
+
+.delete-run-list {
+  padding-inline-start: 1.25rem;
+  overflow-wrap: anywhere;
+}
+
 .filters-grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
@@ -480,7 +557,8 @@ h1 {
   align-items: flex-end;
 }
 
-.filter-group label {
+.filter-group label,
+.filter-label {
   font-size: 0.875rem;
   font-weight: 500;
   color: var(--text-primary);
@@ -513,6 +591,10 @@ h1 {
   flex-wrap: wrap;
   gap: 0.5rem;
   margin-top: 0.5rem;
+}
+
+.run-meta:empty {
+  display: none;
 }
 
 .meta-tag {
@@ -593,20 +675,52 @@ h1 {
   opacity: 0.7;
 }
 
-@media (max-width: 600px) {
+@media (max-width: 768px), (max-height: 650px) {
   .test-runs {
-    padding: 1.25rem;
+    padding: 0.5rem;
   }
 
   .page-header {
     align-items: flex-start;
     flex-direction: column;
-    gap: 1rem;
+    gap: 0.25rem;
+    margin-bottom: 0.5rem;
+  }
+
+  h1 {
+    font-size: 1.375rem;
   }
 
   .header-actions {
     width: 100%;
+    gap: 0.375rem;
     flex-wrap: wrap;
+  }
+
+  .filters-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0.5rem;
+  }
+
+  .outcome-filter-group {
+    grid-column: 1 / -1;
+  }
+
+  .filter-group:first-child {
+    grid-column: 1 / -1;
+  }
+}
+
+@media (min-width: 650px) and (max-height: 650px) {
+  .page-header {
+    align-items: center;
+    flex-direction: row;
+    gap: 0.75rem;
+  }
+
+  .header-actions {
+    width: auto;
+    justify-content: flex-end;
   }
 }
 </style>

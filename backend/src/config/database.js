@@ -1,4 +1,5 @@
 const mongoose = require('mongoose');
+const logger = require('../utils/logger');
 
 const connectDB = async () => {
     try {
@@ -8,15 +9,14 @@ const connectDB = async () => {
             socketTimeoutMS: 45000
         });
 
-        console.log(`MongoDB Connected: ${conn.connection.host}`);
+        logger.info('MongoDB connected', { host: conn.connection.host });
 
         // Create indexes on startup
         await createIndexes();
 
         return conn;
     } catch (error) {
-        console.error(`MongoDB Connection Error: ${error.message}`);
-        process.exit(1);
+        throw error;
     }
 };
 
@@ -68,10 +68,11 @@ const createIndexes = async () => {
         // file_uploads indexes
         await db.collection('fileuploads').createIndex({ content_hash: 1 }, { unique: true, sparse: true });
         await db.collection('fileuploads').createIndex({ upload_timestamp: -1 });
+        await db.collection('fileuploads').createIndex({ run_id: 1, status: 1 });
 
-        console.log('Database indexes created successfully');
+        logger.info('Database indexes created');
     } catch (error) {
-        console.error('Error creating indexes:', error.message);
+        logger.error('Database index creation failed', { error: error.message });
     }
 };
 

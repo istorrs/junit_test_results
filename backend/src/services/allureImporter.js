@@ -6,8 +6,8 @@ const AllureAttachment = require('../models/AllureAttachment');
 const { parseAllureArchive, normalizeAllureStep } = require('./allureParser');
 const { buildCiRunQuery, generateUploadIdentity, hasCiBuildIdentity } = require('./uploadIdentity');
 const { calculateRunStats } = require('./runStats');
-const { rollbackUpload } = require('./uploadRollback');
-const logger = require('../utils/logger');
+const { rollbackFailedUpload } = require('./uploadRollback');
+const { getDuplicateRun, linkUploadToRun } = require('./runWrites');
 const { resolveTestDefinition } = require('./testDefinition');
 
 const suiteStats = results => ({
@@ -40,17 +40,11 @@ const importAllureArchive = async (
         );
         const existingUpload = await FileUpload.findOne({ content_hash: contentHash, status: 'completed' });
         if (existingUpload) {
-            const existingRun = await TestRun.findById(existingUpload.run_id);
-            if (existingRun) {
-                // Parsing can become richer over time. Keep run-level metadata current
-                // even when the archive body is correctly skipped as a duplicate.
-                existingRun.allure_metadata = parsed.metadata;
-                if (releaseMetadata.release_tag) existingRun.release_tag = releaseMetadata.release_tag;
-                if (releaseMetadata.release_version) {
-                    existingRun.release_version = releaseMetadata.release_version;
-                }
-                await existingRun.save();
-            }
+            const existingRun = await getDuplicateRun(existingUpload.run_id, {
+                allure_metadata: parsed.metadata,
+                ...(releaseMetadata.release_tag && { release_tag: releaseMetadata.release_tag }),
+                ...(releaseMetadata.release_version && { release_version: releaseMetadata.release_version })
+            });
             return {
                 success: true,
                 duplicate: true,
@@ -106,17 +100,15 @@ const importAllureArchive = async (
                 allure_metadata: parsed.metadata
             });
             createdRun = true;
-        } else {
+        }
+
+        await linkUploadToRun(fileUpload, testRun, createdRun);
+        if (!createdRun) {
             await TestRun.findByIdAndUpdate(testRun._id, {
                 $addToSet: { result_formats: 'allure' },
                 $set: { allure_metadata: parsed.metadata }
             });
         }
-
-        await FileUpload.findByIdAndUpdate(fileUpload._id, {
-            run_id: testRun._id,
-            created_run: createdRun
-        });
 
         const casesByUuid = new Map();
         const attachmentsByCase = new Map();
@@ -125,10 +117,9 @@ const importAllureArchive = async (
             attachmentsByCase.set(caseId.toString(), cache);
             const stored = [];
             for (const reference of references || []) {
-                let attachment = cache.get(reference.source);
                 const content = parsed.attachments.get(reference.source);
-                if (!attachment && content) {
-                    attachment = await AllureAttachment.create({
+                if (!cache.has(reference.source) && content) {
+                    cache.set(reference.source, AllureAttachment.create({
                         run_id: testRun._id,
                         case_id: caseId,
                         file_upload_id: fileUpload._id,
@@ -137,9 +128,9 @@ const importAllureArchive = async (
                         content_type: reference.type,
                         size: content.length,
                         content
-                    });
-                    cache.set(reference.source, attachment);
+                    }));
                 }
+                const attachment = await cache.get(reference.source);
                 stored.push({
                     ...reference,
                     attachment_id: attachment?._id,
@@ -148,14 +139,19 @@ const importAllureArchive = async (
             }
             return stored;
         };
-        const persistSteps = async (steps, caseId) =>
-            Promise.all(
+        const persistSteps = async (steps, caseId) => {
+            // Wait for sibling writes before rollback, even when one step fails.
+            const results = await Promise.allSettled(
                 (steps || []).map(async step => ({
                     ...step,
                     attachments: await persistReferences(step.attachments, caseId),
                     steps: await persistSteps(step.steps, caseId)
                 }))
             );
+            const failed = results.find(result => result.status === 'rejected');
+            if (failed) throw failed.reason;
+            return results.map(result => result.value);
+        };
 
         const grouped = new Map();
         for (const result of parsed.results) {
@@ -227,20 +223,17 @@ const importAllureArchive = async (
         }
 
         const stats = await calculateRunStats(testRun._id);
-        await Promise.all([
-            TestRun.findByIdAndUpdate(testRun._id, stats),
-            FileUpload.findByIdAndUpdate(fileUpload._id, { status: 'completed', run_id: testRun._id })
-        ]);
+        await TestRun.findByIdAndUpdate(testRun._id, stats);
+        await FileUpload.findByIdAndUpdate(fileUpload._id, { status: 'completed', run_id: testRun._id });
         return { success: true, run_id: testRun._id, file_upload_id: fileUpload._id, stats };
     } catch (error) {
-        logger.error('Error importing Allure archive', { error: error.message });
         if (fileUpload) {
-            await rollbackUpload({
+            await rollbackFailedUpload({
                 fileUploadId: fileUpload._id,
                 runId: testRun?._id,
                 createdRun,
                 errorMessage: error.message
-            });
+            }, error);
         }
         throw error;
     }
