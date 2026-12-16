@@ -42,7 +42,7 @@ router.get('/failure-patterns', apiRateLimiter, async (req, res, next) => {
                     _id: {
                         error_type: '$error_type',
                         error_message_prefix: {
-                            $substr: ['$error_message', 0, 100]
+                            $substrCP: ['$error_message', 0, 100]
                         }
                     },
                     count: { $sum: 1 },
