@@ -300,7 +300,7 @@ try {
       !requests.some(
         (url) =>
           url.includes('/api/v1/runs?') &&
-          url.includes(`job_name=${encodeURIComponent(assignProject)}`)
+          new URL(url).searchParams.get('job_name') === assignProject
       )
     ) {
       throw new Error('Assigned project did not filter the run list')
@@ -338,7 +338,7 @@ try {
     !requests.some(
       (url) =>
         url.includes('/api/v1/cases?') &&
-        url.includes(`job_name=${encodeURIComponent(assignProject)}`)
+        new URL(url).searchParams.get('job_name') === assignProject
     )
   ) {
     throw new Error('Assigned project did not filter the case list')

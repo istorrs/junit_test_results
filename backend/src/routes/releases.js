@@ -1,5 +1,6 @@
 const express = require('express');
 const { DEFAULT_QUERY_LIMIT, MAX_QUERY_LIMIT } = require('../config/constants');
+const { apiRateLimiter } = require('../middleware/rateLimiter');
 const {
     buildReleaseMatch,
     getReleasePagination,
@@ -12,7 +13,7 @@ const TestRun = require('../models/TestRun');
  * GET /api/v1/releases
  * Get all unique releases/versions with summary statistics
  */
-router.get('/', async (req, res, next) => {
+router.get('/', apiRateLimiter, async (req, res, next) => {
     try {
         const { page, limit, skip } = getReleasePagination(
             req.query,
@@ -96,7 +97,7 @@ router.get('/', async (req, res, next) => {
  * Compare two releases in detail
  * Query params: release1, release2
  */
-router.get('/compare', async (req, res, next) => {
+router.get('/compare', apiRateLimiter, async (req, res, next) => {
     try {
         const { release1, release2, job_name: jobName } = req.query;
 
@@ -165,7 +166,7 @@ router.get('/compare', async (req, res, next) => {
  * GET /api/v1/releases/:tag/runs
  * Get all test runs for a specific release
  */
-router.get('/:tag/runs', async (req, res, next) => {
+router.get('/:tag/runs', apiRateLimiter, async (req, res, next) => {
     try {
         const { tag } = req.params;
         const { limit = DEFAULT_QUERY_LIMIT, skip = 0 } = req.query;

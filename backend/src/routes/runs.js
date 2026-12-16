@@ -472,7 +472,8 @@ router.patch('/batch', async (req, res, next) => {
         // Update all runs
         const result = await TestRun.updateMany(
             { _id: { $in: objectIds } },
-            [{ $set: persistedFields }]
+            [{ $set: persistedFields }],
+            { updatePipeline: true }
         );
         // Project is part of the definition identity. Keep existing executions
         // consistent with the new project before returning success.
