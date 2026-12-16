@@ -744,6 +744,10 @@ try {
     if (!layout.heading) throw new Error(`Missing heading on ${path}`)
     if (layout.overflow) throw new Error(`Horizontal page overflow on ${path}`)
     if (path === '/') {
+      await waitFor(
+        'document.querySelector(\'.charts-grid .chart-card [role="img"]\')',
+        'mobile test distribution chart'
+      )
       const chartFits = await evaluate(`(() => {
         const card = document.querySelector('.charts-grid .chart-card')
         const chart = card?.querySelector('[role="img"]')
